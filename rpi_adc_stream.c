@@ -1,17 +1,23 @@
+// Raspberry Pi MCP3202 ADC streaming interface; see https://iosoft.blog for details
+//
+// Copyright (c) 2020 Jeremy P Bentham
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// v0.20 JPB 16/11/20 Tidied up for first Github release
+
 // To compile
-// gcc -Wall -o rpi_disp_dma rpi_disp_dma.c rpi_dma_utils.c
-// gcc -Wall -o rpi_adc_stream rpi_adc_stream.c rpi_dma_utils.c
-
-// To run in samples mode
-// sudo ./rpi_adc_stream -n 10 -r 100 -v
-
-// To run in streaming mode
-// sudo ./rpi_adc_stream -s /tmp/adc.fifo -n 100 -r 1000 
-
-// sudo ./rpi_adc_stream -f /tmp/adc_fifo -s 1000 -v
-// sudo ./rpi_adc_stream -t
-// sudo ./rpi_adc_stream -n 10 -r 20 -s /tmp/adc.fifo
-// cat /tmp/adc.fifo
+// gcc -Wall -o rpi_disp_dma rpi_disp_dma.c rpi_dma_utils.c && gcc -Wall -o rpi_adc_stream rpi_adc_stream.c rpi_dma_utils.c
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -26,8 +32,6 @@
 #include <poll.h>
 #include "rpi_dma_utils.h"
 
-#define SPI_CE0_PIN     8       // SPI CE0 is GPIO 8
-
 #define VERSION "0.20"
 
 #define SAMPLE_RATE     100     // Default & max sample rate (samples/sec)
@@ -37,34 +41,41 @@
 #define PWM_FREQ        1000000
 #define PWM_VALUE       2
 
-// ADC sample size (2 bytes, with 11 data bits)
-#define ADC_RAW_LEN     2
+// ADC sample size (4 bytes for dual ADC in one 32-bit transfer)
+#define ADC_RAW_LEN     4
 
 // ADC and DAC chip-enables
 #define ADC_CE_NUM      0
 #define DAC_CE_NUM      1
 
-// Definitions for 2 bytes per ADC sample (11-bit)
-#define ADC_REQUEST(c)  {0xc0 | (c)<<5, 0x00}
-// FIX: Use 5.0V reference and 12-bit resolution (4096 steps) for ADS7883
-#define ADC_VOLTAGE(n)  (((n) * 5.0) / 4096.0)
-#define ADC_MILLIVOLTS(n) ((int)((((n) * 5000.0) + 2048) / 4096))
-/// FIX: Extract 12 bits from the raw 16-bit SPI data for ADS7883
-// The data is in the first 2 bytes of the 4-byte transfer.
-#define ADC_RAW_VAL(d)  ((((uint16_t)(d) << 8) | ((uint16_t)(d) >> 8)) & 0xFFF)
+// Definitions for 2 bytes per ADC sample (12-bit ADS7883)
+// ADS7883: 12-bit result, left-aligned in 16 bits, needs >> 4
+#define ADC_RAW_VAL(d)  ((((uint16_t)(d) & 0xFF) << 8 | ((uint16_t)(d) >> 8)) >> 4)
 
+// Extract ADC1 (upper 16 bits) and ADC2 (lower 16 bits) from 32-bit word
+#define ADC1_RAW_VAL(d) ADC_RAW_VAL((uint16_t)((d) >> 16))
+#define ADC2_RAW_VAL(d) ADC_RAW_VAL((uint16_t)((d) & 0xFFFF))
+
+// TX pattern: MOSI HIGH (0xFFFF) for first 16 bits, MOSI LOW (0x0000) for next 16 bits
+// This selects ADC_1 during first half, ADC_2 during second half via your NAND gates
+#define DUAL_ADC_TX_PATTERN  0xFFFF0000
+
+// ADC voltage reference (3.3V or 5.0V for ADS7883)
+#define ADC_VREF        5.0
+
+// Convert 12-bit ADC value to voltage
+#define ADC_VOLTAGE(v)  ((double)(v) * ADC_VREF / 1024.0)
+
+// ADC request pattern for single-channel mode (not used in dual-ADC DMA mode)
+// For ADS7883: just send dummy bytes to clock out data
+#define ADC_REQUEST(c)  {0xFF, 0xFF, 0x00, 0x00}
 
 // Non-cached memory size
-#define MAX_SAMPS       4096
+#define MAX_SAMPS       1024
 #define SAMP_SIZE       4
 #define BUFF_LEN        (MAX_SAMPS * SAMP_SIZE)
 #define MAX_BUFFS       2
 #define VC_MEM_SIZE     (PAGE_SIZE + (BUFF_LEN * MAX_BUFFS))
-
-// FIX: Remove these lines. The DMA channels are already defined in rpi_dma_utils.h
-// #define DMA_CHAN_A      0
-// #define DMA_CHAN_B      1
-// #define DMA_CHAN_C      2
 
 // DMA control block macros
 #define NUM_CBS         10
@@ -122,11 +133,9 @@ uint32_t rx_buff[MAX_SAMPS];
 // fcntl constant to get free FIFO length
 #define F_GETPIPE_SZ    1032
 
-// Virtual memory pointers to access peripherals & memory
-// FIX: Remove spi_regs from this definition line to resolve the linker error.
-// It is defined in rpi_dma_utils.c and should be declared as 'extern' in rpi_dma_utils.h
-extern MEM_MAP gpio_regs, dma_regs, clk_regs, pwm_regs, spi_regs;
-MEM_MAP vc_mem, usec_regs;
+// Virtual memory pointers to acceess peripherals & memory
+extern MEM_MAP gpio_regs, dma_regs, clk_regs, pwm_regs;
+MEM_MAP vc_mem, spi_regs, usec_regs;
 
 // File descriptor for FIFO
 int fifo_fd;
@@ -164,7 +173,6 @@ void spi_cs(int set);
 void spi_xfer(uint8_t *txd, uint8_t *rxd, int len);
 void spi_disable(void);
 void disp_spi(void);
-void print_binary(uint32_t n, int bits);
 
 // Main program
 int main(int argc, char *argv[])
@@ -231,12 +239,6 @@ int main(int argc, char *argv[])
         }
     }
     map_devices();
-
-    // FIX: Add these two lines to manually set CE0 as an output and drive it LOW.
-    // This is required because hardware auto chip-select is disabled.
-    gpio_mode(SPI_CE0_PIN, GPIO_OUT);
-    gpio_out(SPI_CE0_PIN, 0);
-
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
     signal(SIGINT, terminate);
     pwm_range = (PWM_FREQ * 2) / sample_rate;
@@ -290,22 +292,24 @@ void fail(char *s)
 }
 
 // Free memory & peripheral mapping and exit
-// Terminate gracefully
 void terminate(int sig)
 {
-    // FIX: Check vc_mem.virt to see if memory has been mapped
-    if (vc_mem.virt)
-    {
-        printf("Closing\n");
-        // FIX: Stop all three DMA channels used by the application
-        stop_dma(DMA_CHAN_A);
-        stop_dma(DMA_CHAN_B);
-        stop_dma(DMA_CHAN_C);
-        stop_pwm();
-        gpio_out(SPI_CE0_PIN, 1);
-        // FIX: Pass the address of the vc_mem map to the unmap function
-        unmap_periph_mem(&vc_mem);
-    }
+    printf("Closing\n");
+    spi_disable();
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
+    unmap_periph_mem(&vc_mem);
+    unmap_periph_mem(&usec_regs);
+    unmap_periph_mem(&pwm_regs);
+    unmap_periph_mem(&clk_regs);
+    unmap_periph_mem(&spi_regs);
+    unmap_periph_mem(&dma_regs);
+    unmap_periph_mem(&gpio_regs);
+    if (fifo_name)
+        destroy_fifo(fifo_name, fifo_fd);
+    if (samp_total)
+        printf("Total samples %u, overruns %u\n", samp_total, overrun_total);
     exit(0);
 }
 
@@ -318,70 +322,7 @@ void map_devices(void)
     map_periph(&spi_regs, (void *)SPI0_BASE, PAGE_SIZE);
     map_periph(&clk_regs, (void *)CLK_BASE, PAGE_SIZE);
     map_periph(&pwm_regs, (void *)PWM_BASE, PAGE_SIZE);
-}
-
-// Get command-line parameters
-void get_command_line_params(int argc, char *argv[])
-{
-    int args=0;
-
-    while (argc > ++args)               // Process command-line args
-    {
-        if (argv[args][0] == '-')
-        {
-            switch (toupper(argv[args][1]))
-            {
-            case 'F':                   // -F: output format
-                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
-                    fprintf(stderr, "Error: no format value\n");
-                else
-                    data_format = atoi(argv[++args]);
-                break;
-            case 'I':                   // -I: number of input channels
-                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
-                    fprintf(stderr, "Error: no input chan count\n");
-                else
-                    in_chans = atoi(argv[++args]);
-                break;
-            case 'L':                   // -L: lockstep streaming
-                lockstep = 1;
-                break;
-            case 'N':                   // -N: number of samples per block
-                if (args>=argc-1 || !isdigit((int)argv[args+1][0]) ||
-                    (sample_count = atoi(argv[++args])) < 1)
-                    fprintf(stderr, "Error: no sample count\n");
-                else if (sample_count > MAX_SAMPS)
-                {
-                    fprintf(stderr, "Error: maximum sample count %u\n", MAX_SAMPS);
-                    sample_count = MAX_SAMPS;
-                }
-                break;
-            case 'R':                   // -R: sample rate (samples/sec)
-                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
-                    fprintf(stderr, "Error: no sample rate\n");
-                else if (sample_rate > MAX_SAMPLE_RATE)
-                    fprintf(stderr, "Error: exceeded max sample rate\n");
-                else
-                    sample_rate = atoi(argv[++args]);
-                break;
-            case 'S':                   // -S: stream into named pipe (FIFO)
-                if (args>=argc-1 || !argv[args+1][0])
-                    fprintf(stderr, "Error: no FIFO name\n");
-                else
-                    fifo_name = argv[++args];
-                break;
-            case 'T':                   // -T: test mode
-                testmode = 1;
-                break;
-            case 'V':                   // -V: verbose mode (display hex data)
-                verbose = 1;
-                break;
-            default:
-                printf("Error: unrecognised option '%s'\n", argv[args]);
-                exit(1);
-            }
-        }
-    }
+    map_periph(&usec_regs, (void *)USEC_BASE, PAGE_SIZE);
 }
 
 // Get uncached memory
@@ -477,46 +418,42 @@ typedef struct {
     volatile uint32_t usecs[2], states[2], rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
 } ADC_DMA_DATA;
 
-// Initialise PWM-paced DMA for ADC sampling
-// FIX: This function has been completely rewritten with a simpler, more direct DMA
-// configuration to correctly generate the signals in the timing diagram.
+// Initialise PWM-paced DMA for ADC sampling (dual ADS7883)
 void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
 {
-    ADC_DMA_DATA *dp = mp->virt;
-
-    // Pattern: 16 ones then 16 zeros on MOSI
-    static uint32_t tx_word = 0xFFFF0000;
-    static uint32_t dlen_val = 4;
-    static uint32_t cs_start = (1<<3)|(1<<2)|SPI_DMA_EN|SPI_TFR_ACT; // mode3 + ACT
-    static uint32_t cs_idle  = (1<<3)|(1<<2)|SPI_DMA_EN;             // ACT cleared
-
-    // Clear once, manual CS via GPIO (keep CE low already)
-    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
-    *REG32(spi_regs, SPI_DC) = (2<<24)|(1<<16)|(2<<8)|1; // tight thresholds
-    *REG32(spi_regs, SPI_CS) = cs_idle;                  // mode 3, DMA enabled
-
-    // Build PWM paced loop:
-    // CB0: write DLEN=4
-    // CB1: write 4 bytes pattern to FIFO (word write)
-    // CB2: write CS with ACT (starts 32 clocks) then loop back (ACT auto clears when done)
-    DMA_CB *cbs = dp->cbs;
-    cbs[0] = (DMA_CB){ PWM_TI, MEM(mp,&dlen_val), REG(spi_regs,SPI_DLEN), 4, 0, CBS(1), 0 };
-    cbs[1] = (DMA_CB){ PWM_TI, MEM(mp,&tx_word),  REG(spi_regs,SPI_FIFO), 4, 0, CBS(2), 0 };
-    cbs[2] = (DMA_CB){ PWM_TI, MEM(mp,&cs_start), REG(spi_regs,SPI_CS),   4, 0, CBS(0), 0 };
-
-    // RX DMA collects nsamp frames (4 bytes each) continuously
-    DMA_CB *rx = &cbs[3];
-    rx->ti      = DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ<<16) | DMA_WAIT_RESP | DMA_CB_DEST_INC;
-    rx->srce_ad = REG_BUS_ADDR(spi_regs, SPI_FIFO);
-    rx->dest_ad = MEM_BUS_ADDR(mp, dp->rxd1);
-    rx->tfr_len = nsamp * 4;
-    rx->next_cb = 0;
-
-    init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);
+    ADC_DMA_DATA *dp=mp->virt;
+    ADC_DMA_DATA dma_data = {
+        .samp_size = 4,  // 4 bytes per sample (32 bits for dual ADC)
+        .pwm_val = pwm_range,
+        .txd = {DUAL_ADC_TX_PATTERN, DUAL_ADC_TX_PATTERN},  // MOSI: 0xFFFF0000
+        .adc_csd = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM,
+        .usecs = {0, 0}, .states = {0, 0}, .rxd1 = {0}, .rxd2 = {0},
+        .cbs = {
+        // Rx input: read data from usec clock and SPI, into 2 ping-pong buffers
+            {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[0]),  4, 0, CBS(1), 0}, // 0
+            {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd1), nsamp*4, 0, CBS(2), 0}, // 1
+            {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[0]), 4, 0, CBS(3), 0}, // 2
+            {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[1]),  4, 0, CBS(4), 0}, // 3
+            {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd2), nsamp*4, 0, CBS(5), 0}, // 4
+            {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[1]), 4, 0, CBS(0), 0}, // 5
+        // Tx output: 32-bit pattern for dual ADC (MOSI HIGH then LOW)
+            {SPI_TX_TI, MEM(mp, dp->txd),          REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
+        // PWM ADC trigger: wait for PWM, set sample length, trigger SPI
+            {PWM_TI,    MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
+            {PWM_TI,    MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
+            {PWM_TI,    MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
+        }
+    };
+    if (single)                                 // If single-shot, stop after first Rx block
+        dma_data.cbs[2].next_cb = 0;
+    memcpy(dp, &dma_data, sizeof(dma_data));    // Copy DMA data into uncached memory
+    init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);   // Initialise PWM, with DMA
     *REG32(pwm_regs, PWM_DMAC) = PWM_DMAC_ENAB | PWM_ENAB;
-
-    start_dma(mp, DMA_CHAN_B, rx, 0);     // RX first
-    start_dma(mp, DMA_CHAN_A, &cbs[0], 0);// PWM paced TX control
+    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (8<<8) | 1;  // Set DMA priorities
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA
+    start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);  // Start SPI Rx DMA
+    start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);  // Start PWM DMA, for SPI trigger
 }
 
 // Manage streaming output
@@ -567,8 +504,8 @@ void adc_stream_stop(void)
     stop_pwm();
 }
 
-// Fetch samples from ADC buffer, return comma-delimited integer values
-// If in lockstep mode, discard new data if FIFO isn't empty
+// Fetch samples from ADC buffer, return comma-delimited values for both ADCs
+// Format: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE
 int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
@@ -578,7 +515,7 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
         if (dp->states[n])
         {
             samp_total += nsamp;
-            memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*SAMP_SIZE);
+            memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*4);
             usec = dp->usecs[n];
             if (dp->states[n^1])
             {
@@ -592,48 +529,39 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
             if (!lockstep || fifo_freespace(fifo_fd)>=fifo_size)
             {
                 if (data_format == FMT_USEC)
-                    slen += sprintf(&vals[slen], "%u", usec-usec_start);
-                
-                // FIX: Modify the verbose block to print detailed debug info
-                if (verbose)
+                    slen += sprintf(&vals[slen], "%u,", usec-usec_start);
+                for (i=0; i<nsamp && slen+100<maxlen; i++)
                 {
-                    printf("--- New Block ---\n");
-                    for (i=0; i<nsamp; i++)
-                    {
-                        // Extract raw 32-bit value from the buffer
-                        uint32_t raw32 = rx_buff[i];
-
-                        // FIX: Extract ADC data according to the timing diagram
-                        // ADC1 data is in the high 16 bits of the received word.
-                        // ADC2 data is in the low 16 bits of the received word.
-                        uint16_t adc1_raw = (raw32 >> 16) & 0xFFFF;
-                        uint16_t adc2_raw = raw32 & 0xFFFF;
-
-                        // Mask to 12 bits (assuming 12-bit ADCs)
-                        uint16_t adc1_val = adc1_raw & 0xFFF;
-                        uint16_t adc2_val = adc2_raw & 0xFFF;
-
-                        // Calculate voltages
-                        float v1 = ADC_VOLTAGE(adc1_val);
-                        float v2 = ADC_VOLTAGE(adc2_val);
-
-                        // Print all values
-                        printf("Sample %u: Raw32=0x%08X | ", i, raw32);
-                        printf("ADC1: "); print_binary(adc1_val, 12); printf(" (%.3fV) | ", v1);
-                        printf("ADC2: "); print_binary(adc2_val, 12); printf(" (%.3fV)\n", v2);
+                    uint32_t raw = rx_buff[i];
+                    uint16_t adc1_raw = ADC1_RAW_VAL(raw);
+                    uint16_t adc2_raw = ADC2_RAW_VAL(raw);
+                    
+                    // Convert to 12-bit binary string
+                    char adc1_bin[13], adc2_bin[13];
+                    for (int b = 11; b >= 0; b--) {
+                        adc1_bin[11-b] = (adc1_raw & (1 << b)) ? '1' : '0';
+                        adc2_bin[11-b] = (adc2_raw & (1 << b)) ? '1' : '0';
                     }
-                }
-                
-                // FIX: Modify CSV generation to output both ADC values
-                for (i=0; i<nsamp && slen+40<maxlen; i++)
-                {
-                    uint32_t raw32 = rx_buff[i];
-                    uint16_t adc1_val = (raw32 >> 16) & 0xFFF;
-                    uint16_t adc2_val = raw32 & 0xFFF;
-                    slen += sprintf(&vals[slen], "%s%4.3f,%4.3f", slen ? "," : "",
-                        ADC_VOLTAGE(adc1_val), ADC_VOLTAGE(adc2_val));
+                    adc1_bin[12] = '\0';
+                    adc2_bin[12] = '\0';
+                    
+                    // Output: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE
+                    slen += sprintf(&vals[slen], "%s%u,%s,%4.3f,%u,%s,%4.3f", 
+                        (i > 0 || data_format == FMT_USEC) ? "," : "",
+                        adc1_raw,
+                        adc1_bin,
+                        ADC_VOLTAGE(adc1_raw),
+                        adc2_raw,
+                        adc2_bin,
+                        ADC_VOLTAGE(adc2_raw));
                 }
                 slen += sprintf(&vals[slen], "\n");
+                if (verbose)
+                {
+                    for (int i=0; i<nsamp*4; i++)
+                        printf("%02X ", *(((uint8_t *)rx_buff)+i));
+                    printf("\n");
+                }
             }
         }
     }
@@ -733,6 +661,23 @@ void destroy_fifo(char *fname, int fd)
     unlink(fname);
 }
 
+// Initialise SPI0, given desired clock freq; return actual value
+int init_spi(int hz)
+{
+    int f, div = (SPI_CLOCK_HZ / hz + 1) & ~1;
+
+    gpio_set(SPI0_CE0_PIN, GPIO_ALT0, GPIO_NOPULL);
+    gpio_set(SPI0_CE1_PIN, GPIO_ALT0, GPIO_NOPULL);
+    gpio_set(SPI0_MISO_PIN, GPIO_ALT0, GPIO_PULLUP);
+    gpio_set(SPI0_MOSI_PIN, GPIO_ALT0, GPIO_NOPULL);
+    gpio_set(SPI0_SCLK_PIN, GPIO_ALT0, GPIO_NOPULL);
+    while (div==0 || (f = SPI_CLOCK_HZ/div) > MAX_SPI_FREQ)
+        div += 2;
+    *REG32(spi_regs, SPI_CS) = 0x30;
+    *REG32(spi_regs, SPI_CLK) = div;
+    return(f);
+}
+
 // Clear SPI FIFOs
 void spi_clear(void)
 {
@@ -774,14 +719,6 @@ void disp_spi(void)
     while (spi_regstrs[i][0])
         printf("%-4s %08X ", spi_regstrs[i++], *p++);
     printf("\n");
-}
-
-// Print in binary form
-void print_binary(uint32_t n, int bits) {
-    printf("0b");
-    for (int i = bits - 1; i >= 0; i--) {
-        printf("%c", (n & (1 << i)) ? '1' : '0');
-    }
 }
 
 // EOF
