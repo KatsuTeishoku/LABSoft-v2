@@ -145,7 +145,7 @@ int fifo_fd;
 
 // Command-line variables
 int in_chans=1, sample_count=0, sample_rate=SAMPLE_RATE;
-int data_format, testmode, verbose, lockstep;
+int data_format, testmode, verbose, lockstep, continuous;  // Add 'continuous'
 uint32_t pwm_range, samp_total, overrun_total, fifo_size;
 char *fifo_name;
 
@@ -188,6 +188,9 @@ int main(int argc, char *argv[])
         {
             switch (toupper(argv[args][1]))
             {
+            case 'C':                   // -C: continuous single-sample mode
+                continuous = 1;
+                break;
             case 'F':                   // -F: output format
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
                     fprintf(stderr, "Error: no format value\n");
@@ -258,21 +261,54 @@ int main(int argc, char *argv[])
         uint16_t adc1_val, adc2_val;
         printf("SPI frequency %u Hz\n", f);
         
-        adc_get_dual_sample(&adc1_val, &adc2_val);
-        
-        // Convert to binary strings
-        char adc1_bin[13], adc2_bin[13];
-        for (int b = 11; b >= 0; b--) {
-            adc1_bin[11-b] = (adc1_val & (1 << b)) ? '1' : '0';
-            adc2_bin[11-b] = (adc2_val & (1 << b)) ? '1' : '0';
+        if (continuous)
+        {
+            // Continuous mode: keep reading until Ctrl+C
+            printf("Continuous mode (press Ctrl+C to stop)\n");
+            printf("ADC1_RAW,ADC1_BIN,ADC1_V,ADC2_RAW,ADC2_BIN,ADC2_V\n");
+            
+            while (1)
+            {
+                adc_get_dual_sample(&adc1_val, &adc2_val);
+                
+                // Convert to binary strings
+                char adc1_bin[13], adc2_bin[13];
+                for (int b = 11; b >= 0; b--) {
+                    adc1_bin[11-b] = (adc1_val & (1 << b)) ? '1' : '0';
+                    adc2_bin[11-b] = (adc2_val & (1 << b)) ? '1' : '0';
+                }
+                adc1_bin[12] = '\0';
+                adc2_bin[12] = '\0';
+                
+                printf("%u,     %s,     %4.3f,      %u,     %s,     %4.3f\n", 
+                       adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val),
+                       adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
+                
+                samp_total++;
+                
+                // Delay based on sample rate
+                usleep(1000000 / sample_rate);
+            }
         }
-        adc1_bin[12] = '\0';
-        adc2_bin[12] = '\0';
-        
-        printf("ADC_1: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
-               adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val));
-        printf("ADC_2: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
-               adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
+        else
+        {
+            // Single sample mode
+            adc_get_dual_sample(&adc1_val, &adc2_val);
+            
+            // Convert to binary strings
+            char adc1_bin[13], adc2_bin[13];
+            for (int b = 11; b >= 0; b--) {
+                adc1_bin[11-b] = (adc1_val & (1 << b)) ? '1' : '0';
+                adc2_bin[11-b] = (adc2_val & (1 << b)) ? '1' : '0';
+            }
+            adc1_bin[12] = '\0';
+            adc2_bin[12] = '\0';
+            
+            printf("ADC_1: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
+                   adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val));
+            printf("ADC_2: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
+                   adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
+        }
     }
     else if (fifo_name)
     {
