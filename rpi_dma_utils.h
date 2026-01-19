@@ -1,3 +1,20 @@
+// Raspberry Pi DMA utility definitions; see https://iosoft.blog for details
+//
+// Copyright (c) 2020 Jeremy P Bentham
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
 // Raspberry Pi hardware version (0 to 4)
 #define RPI_VERSION     2
 
@@ -21,31 +38,17 @@
 
 // Location of peripheral registers in physical memory
 #define PI_01_REG_BASE  0x20000000  // Pi Zero or 1
-#define PI_23_REG_BASE  0x3F000000  // Pi 2 or 3
+#define PI_23_REG_BASE  0x3F000000  // Pi Zero 2, 2 or 3
 #define PI_4_REG_BASE   0xFE000000  // Pi 4
 
 // Location of peripheral registers in bus memory
 #define BUS_REG_BASE    0x7E000000
 
-// FIX: Add the missing clock manager password definition
-#define CLK_PASSWD      0x5A000000
+// If non-zero, print debug information
+#define DEBUG           0
 
-#define CLK_BASE        (PHYS_REG_BASE + 0x101000)
-#define PWM_CLOCK_HZ    250000000
-#define SPI_CLOCK_HZ    250000000
-
-// GPIO register offsets
-#define GPIO_MODE0      0x00
-#define GPIO_SET0       0x1c
-#define GPIO_CLR0       0x28
-#define GPIO_LEV0       0x34
-#define GPIO_GPPUD      0x94
-#define GPIO_GPPUDCLK0  0x98
-
-// GPIO pull-up/down values
-#define GPIO_PULL_NONE  0
-#define GPIO_PULL_DOWN  1
-#define GPIO_PULL_UP    2
+// If non-zero, set PWM clock using VideoCore mailbox
+#define USE_VC_CLOCK_SET 0
 
 // Size of memory page
 #define PAGE_SIZE       0x1000
@@ -67,11 +70,6 @@ typedef struct {
 #define REG32(m, x) ((volatile uint32_t *)((uint32_t)(m.virt)+(uint32_t)(x)))
 // Get bus address of register
 #define REG_BUS_ADDR(m, x)  ((uint32_t)(m.bus)  + (uint32_t)(x))
-
-// FIX: Declare global variables as extern to prevent multiple definitions.
-// The actual definitions should be in rpi_dma_utils.c
-extern MEM_MAP pwm_regs, gpio_regs, dma_regs, clk_regs, spi_regs;
-
 // Convert uncached memory virtual address to bus address
 #define MEM_BUS_ADDR(mp, a) ((uint32_t)a-(uint32_t)mp->virt+(uint32_t)mp->bus)
 // Convert bus address to physical address (for mmap)
@@ -79,6 +77,12 @@ extern MEM_MAP pwm_regs, gpio_regs, dma_regs, clk_regs, spi_regs;
 
 // GPIO register definitions
 #define GPIO_BASE       (PHYS_REG_BASE + 0x200000)
+#define GPIO_MODE0      0x00
+#define GPIO_SET0       0x1c
+#define GPIO_CLR0       0x28
+#define GPIO_LEV0       0x34
+#define GPIO_GPPUD      0x94
+#define GPIO_GPPUDCLK0  0x98
 // GPIO I/O definitions
 #define GPIO_IN         0
 #define GPIO_OUT        1
@@ -169,47 +173,22 @@ typedef struct {
 #define PWM_DAT2        0x24   // Channel 2 data
 // PWM register values
 #define PWM_CTL_RPTL1   (1<<2)  // Chan 1: repeat last data when FIFO empty
-#define PWM_CTL_USEF1   (1 << 5)
-#define PWM_CTL_MSEN1   (1 << 7)
-#define PWM_ENAB        (1 << 0)
+#define PWM_CTL_USEF1   (1<<5)  // Chan 1: use FIFO
+#define PWM_DMAC_ENAB   (1<<31) // Start PWM DMA
+#define PWM_ENAB        1       // Enable PWM
+#define PWM_PIN         18      // GPIO pin for PWM output
 
-// FIX: Add missing PWM_DMAC definitions
-#define PWM_DMAC        0x08
-#define PWM_DMAC_ENAB   (1 << 31)
+// Clock registers and values
+#define CLK_BASE        (PHYS_REG_BASE + 0x101000)
+#define CLK_PWM_CTL     0xa0
+#define CLK_PWM_DIV     0xa4
+#define CLK_PASSWD      0x5a000000
+#define PWM_CLOCK_ID    0xa
 
-// SPI
-#define SPI0_BASE       (PHYS_REG_BASE + 0x204000)
-#define SPI0_CS         0x00
-#define SPI0_FIFO       0x04
-#define SPI0_CLK        0x08
-#define SPI0_DLEN       0x0c
-
-#define SPI_CS_TA       (1 << 7)
-#define SPI_CS_DONE     (1 << 16)
-#define SPI_CS_RXD      (1 << 17)
-#define SPI_CS_CLEAR    (3 << 4)
-
-// SPI pins
-#define SPI0_CE1_PIN    7
-#define SPI0_CE0_PIN    8
-#define SPI0_MISO_PIN   9
-#define SPI0_MOSI_PIN   10
-#define SPI0_SCLK_PIN   11
-
-// Clock manager register offsets
-#define CLK_SPI_CTL     0xa0
-#define CLK_SPI_DIV     0xa4
-#define CLK_PWM_CTL     0xa8
-#define CLK_PWM_DIV     0xac
-// End of FIX
-
-// Function prototypes
-// FIX: Add prototype for fail function to resolve implicit declaration warning
 void fail(char *s);
-void map_periph_mem(void);
-void unmap_periph_mem(MEM_MAP *mp);
 void *map_periph(MEM_MAP *mp, void *phys, int size);
 void *map_uncached_mem(MEM_MAP *mp, int size);
+void unmap_periph_mem(MEM_MAP *mp);
 void gpio_set(int pin, int mode, int pull);
 void gpio_pull(int pin, int pull);
 void gpio_mode(int pin, int mode);

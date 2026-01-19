@@ -33,8 +33,7 @@ char *dma_regstrs[] = {"DMA CS", "CB_AD", "TI", "SRCE_AD", "DEST_AD",
     "TFR_LEN", "STRIDE", "NEXT_CB", "DEBUG", ""};
 
 // Virtual memory pointers to acceess GPIO, DMA and PWM from user space
-// FIX: Add spi_regs to the list of global memory maps
-MEM_MAP pwm_regs, gpio_regs, dma_regs, clk_regs, spi_regs;
+MEM_MAP pwm_regs, gpio_regs, dma_regs, clk_regs;
 
 // Use mmap to obtain virtual address, given physical
 void *map_periph(MEM_MAP *mp, void *phys, int size)
@@ -280,65 +279,33 @@ void disp_dma(int chan)
     }
 }
 
-// ----- SPI -----
-
-// FIX: Replace the old init_spi function with this complete version
-// Initialise SPI0, given desired clock freq; return actual value
-int init_spi(int hz)
-{
-    int div = (SPI_CLOCK_HZ / hz + 1) & ~1;
-
-    // SPI0 pins are 7-11
-    // We are manually controlling CE0 (GPIO 8), so don't set it to ALT0 here.
-    gpio_set(SPI0_CE1_PIN,  GPIO_ALT0, GPIO_NOPULL);
-    gpio_set(SPI0_MISO_PIN, GPIO_ALT0, GPIO_PULLUP);
-    gpio_set(SPI0_MOSI_PIN, GPIO_ALT0, GPIO_NOPULL);
-    gpio_set(SPI0_SCLK_PIN, GPIO_ALT0, GPIO_NOPULL);
-
-    // Set SPI clock
-    *REG32(clk_regs, CLK_SPI_CTL) = CLK_PASSWD | (1 << 5);
-    usleep(100);
-    while ((*REG32(clk_regs, CLK_SPI_CTL) & (1 << 7)) != 0) ;
-    *REG32(clk_regs, CLK_SPI_DIV) = CLK_PASSWD | (div << 12);
-    *REG32(clk_regs, CLK_SPI_CTL) = CLK_PASSWD | 6 | (1 << 4); // Use XOSC and enable
-    
-    // Clear and enable SPI0
-    // FIX: Set SPI Mode 3 (CPOL=1, CPHA=1) for the ADS7883.
-    // CPOL is bit 3, CPHA is bit 2.
-    *REG32(spi_regs, SPI0_CS) = SPI_CS_CLEAR | (1 << 3) | (1 << 2);
-    
-    return(SPI_CLOCK_HZ / div);
-}
-
-
 // ----- PWM -----
 
-// FIX: Replace the entire old init_pwm function with this one.
-// This version is correct for the Pi Zero 2 W and uses the new definitions.
+// Initialise PWM
 void init_pwm(int freq, int range, int val)
 {
-    // The Pi Zero 2 W (like the Pi 3) does not require complex clock setup.
-    // We just need to set the divisor.
-    int div = (PWM_CLOCK_HZ / freq / range);
-
     stop_pwm();
+    if (*REG32(pwm_regs, PWM_STA) & 0x100)
+    {
+        printf("PWM bus error\n");
+        *REG32(pwm_regs, PWM_STA) = 0x100;
+    }
+#if USE_VC_CLOCK_SET
+    set_vc_clock(mbox_fd, PWM_CLOCK_ID, freq);
+#else
+    int divi=CLOCK_HZ / freq;
+    *REG32(clk_regs, CLK_PWM_CTL) = CLK_PASSWD | (1 << 5);
+    while (*REG32(clk_regs, CLK_PWM_CTL) & (1 << 7)) ;
+    *REG32(clk_regs, CLK_PWM_DIV) = CLK_PASSWD | (divi << 12);
+    *REG32(clk_regs, CLK_PWM_CTL) = CLK_PASSWD | 6 | (1 << 4);
+    while ((*REG32(clk_regs, CLK_PWM_CTL) & (1 << 7)) == 0) ;
+#endif
     usleep(100);
-
-    // Set PWM clock divisor
-    *REG32(clk_regs, CLK_PWM_CTL) = CLK_PASSWD | (1 << 5); // Stop clock
-    usleep(100);
-    while ((*REG32(clk_regs, CLK_PWM_CTL) & (1 << 7)) != 0); // Wait for busy flag to clear
-    *REG32(clk_regs, CLK_PWM_DIV) = CLK_PASSWD | (div << 12);
-    *REG32(clk_regs, CLK_PWM_CTL) = CLK_PASSWD | (1 << 4) | 1; // Enable clock, source OSC
-    usleep(100);
-
-    // Configure PWM peripheral
     *REG32(pwm_regs, PWM_RNG1) = range;
-    *REG32(pwm_regs, PWM_DAT1) = val;
+    *REG32(pwm_regs, PWM_FIF1) = val;
     usleep(100);
-
 #if PWM_OUT
-    gpio_set(PWM_PIN, GPIO_ALT5, GPIO_NOPULL);
+    gpio_mode(PWM_PIN, GPIO_ALT5);
 #endif
 }
 
@@ -357,5 +324,22 @@ void stop_pwm(void)
         usleep(100);
     }
 }
+
+// Auto-detect peripheral base address from device tree
+// uint32_t get_phys_reg_base(void)
+// {
+//     FILE *fp;
+//     uint8_t buf[8];
+//     uint32_t base = 0x3F000000;  // Default for Pi 2/3/Zero2W
+    
+//     if ((fp = fopen("/proc/device-tree/soc/ranges", "rb")) != NULL)
+//     {
+//         if (fread(buf, 1, 8, fp) == 8)
+//             base = (buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7];
+//         fclose(fp);
+//     }
+//     printf("Detected peripheral base: 0x%08X\n", base);
+//     return base;
+// }
 
 // EOF
