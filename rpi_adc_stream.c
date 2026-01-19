@@ -64,7 +64,7 @@
 #define ADC_VREF        5.0
 
 // Convert 12-bit ADC value to voltage
-#define ADC_VOLTAGE(v)  ((double)(v) * ADC_VREF / 1024.0)
+#define ADC_VOLTAGE(v)  ((double)(v) * ADC_VREF / 4096.0)
 
 // ADC request pattern for single-channel mode (not used in dual-ADC DMA mode)
 // For ADS7883: just send dummy bytes to clock out data
@@ -153,6 +153,7 @@ void terminate(int sig);
 void map_devices(void);
 void get_uncached_mem(MEM_MAP *mp, int size);
 int adc_get_sample(int chan);
+void adc_get_dual_sample(uint16_t *adc1_val, uint16_t *adc2_val);  // Add this line
 float test_pwm_frequency(MEM_MAP *mp);
 float test_spi_frequency(MEM_MAP *mp);
 void adc_dma_init(MEM_MAP *mp, int ns, int single);
@@ -177,7 +178,7 @@ void disp_spi(void);
 // Main program
 int main(int argc, char *argv[])
 {
-    int args=0, f, val=0;
+    int args=0, f;
     float freq;
 
     printf("RPi ADC streamer v" VERSION "\n");
@@ -254,9 +255,24 @@ int main(int argc, char *argv[])
     }
     else if (sample_count == 0)
     {
+        uint16_t adc1_val, adc2_val;
         printf("SPI frequency %u Hz\n", f);
-        val = adc_get_sample(0);
-        printf("ADC value %u = %4.3fV\n", val, ADC_VOLTAGE(val));
+        
+        adc_get_dual_sample(&adc1_val, &adc2_val);
+        
+        // Convert to binary strings
+        char adc1_bin[13], adc2_bin[13];
+        for (int b = 11; b >= 0; b--) {
+            adc1_bin[11-b] = (adc1_val & (1 << b)) ? '1' : '0';
+            adc2_bin[11-b] = (adc2_val & (1 << b)) ? '1' : '0';
+        }
+        adc1_bin[12] = '\0';
+        adc2_bin[12] = '\0';
+        
+        printf("ADC_1: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
+               adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val));
+        printf("ADC_2: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
+               adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
     }
     else if (fifo_name)
     {
@@ -348,6 +364,33 @@ int adc_get_sample(int chan)
         printf("\n");
     }
     return(ADC_RAW_VAL(*(uint16_t *)rxdata));
+}
+
+// Fetch single sample from both ADCs (dual ADS7883)
+// Returns both ADC values via pointers
+void adc_get_dual_sample(uint16_t *adc1_val, uint16_t *adc2_val)
+{
+    uint8_t txdata[ADC_RAW_LEN] = {0xFF, 0xFF, 0x00, 0x00};  // MOSI HIGH then LOW
+    uint8_t rxdata[ADC_RAW_LEN];
+
+    spi_cs(1);
+    spi_xfer(txdata, rxdata, sizeof(txdata));
+    spi_cs(0);
+    
+    if (verbose)
+    {
+        printf("Raw bytes: ");
+        for (int i = 0; i < ADC_RAW_LEN; i++)
+            printf("%02X ", rxdata[i]);
+        printf("\n");
+    }
+    
+    // Combine bytes into 32-bit word
+    uint32_t raw32 = (rxdata[0] << 24) | (rxdata[1] << 16) | (rxdata[2] << 8) | rxdata[3];
+    
+    // Extract ADC1 (upper 16 bits) and ADC2 (lower 16 bits)
+    *adc1_val = ADC1_RAW_VAL(raw32);
+    *adc2_val = ADC2_RAW_VAL(raw32);
 }
 
 // Definitions for SPI frequency test
