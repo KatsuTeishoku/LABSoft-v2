@@ -49,13 +49,12 @@
 #define DAC_CE_NUM      1
 
 // Definitions for 2 bytes per ADC sample (12-bit ADS7883)
-// ADS7883: 12-bit result, left-aligned in 16 bits, needs >> 4
-// ADS7883 outputs: 1 leading zero + 12 data bits + 3 trailing bits
-// Raw 16-bit frame: 0_D11_D10_D9_D8_D7_D6_D5_D4_D3_D2_D1_D0_X_X_X
-// Shift right by 3 to extract 12-bit value
+// ADS7883 outputs: 1 leading zero + 12 data bits + 2 trailing zeros
+// Raw 16-bit frame: 0_D11_D10_D9_D8_D7_D6_D5_D4_D3_D2_D1_D0_0_0
+// Shift right by 2 to extract 12-bit value
 
 // Option 1: If bytes come in correct order (MSB first)
-#define ADC_RAW_VAL(d)  (((uint16_t)(d) >> 3) & 0x0FFF)
+#define ADC_RAW_VAL(d)  (((uint16_t)(d) >> 2) & 0x0FFF)
 
 // Extract ADC1 (upper 16 bits) and ADC2 (lower 16 bits) from 32-bit word
 #define ADC1_RAW_VAL(d) ADC_RAW_VAL((uint16_t)((d) >> 16))
