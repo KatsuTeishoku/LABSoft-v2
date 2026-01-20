@@ -269,11 +269,18 @@ int main(int argc, char *argv[])
         {
             // Continuous mode: keep reading until Ctrl+C
             printf("Continuous mode (press Ctrl+C to stop)\n");
-            printf("ADC1_RAW,ADC1_BIN,ADC1_V,ADC2_RAW,ADC2_BIN,ADC2_V\n");
+            printf("ADC1_RAW,ADC1_BIN,ADC1_V,ADC2_RAW,ADC2_BIN,ADC2_V,TIME_us\n");
             
             while (1)
             {
+                // Get start time
+                uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+                
                 adc_get_dual_sample(&adc1_val, &adc2_val);
+                
+                // Get end time
+                uint32_t t_end = *REG32(usec_regs, USEC_TIME);
+                uint32_t elapsed = t_end - t_start;
                 
                 // Convert to binary strings
                 char adc1_bin[13], adc2_bin[13];
@@ -284,9 +291,10 @@ int main(int argc, char *argv[])
                 adc1_bin[12] = '\0';
                 adc2_bin[12] = '\0';
                 
-                printf("%u,     %s,     %4.3f,      %u,     %s,     %4.3f\n", 
+                printf("%4u,     %s,     %.9f V,      %4u,     %s,     %.9f V,     %u us\n", 
                        adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val),
-                       adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
+                       adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val),
+                       elapsed);
                 
                 samp_total++;
                 
@@ -296,8 +304,13 @@ int main(int argc, char *argv[])
         }
         else
         {
-            // Single sample mode
+            // Single sample mode with timing
+            uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+            
             adc_get_dual_sample(&adc1_val, &adc2_val);
+            
+            uint32_t t_end = *REG32(usec_regs, USEC_TIME);
+            uint32_t elapsed = t_end - t_start;
             
             // Convert to binary strings
             char adc1_bin[13], adc2_bin[13];
@@ -312,6 +325,7 @@ int main(int argc, char *argv[])
                    adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val));
             printf("ADC_2: RAW=%4u, BIN=%s, Voltage=%4.3fV\n", 
                    adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val));
+            printf("Execution time: %u us\n", elapsed);
         }
     }
     else if (fifo_name)
@@ -588,7 +602,7 @@ void adc_stream_stop(void)
 }
 
 // Fetch samples from ADC buffer, return comma-delimited values for both ADCs
-// Format: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE
+// Format: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE, TIME_us
 int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
@@ -611,13 +625,14 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
                 usec_start = usec;
             if (!lockstep || fifo_freespace(fifo_fd)>=fifo_size)
             {
-                if (data_format == FMT_USEC)
-                    slen += sprintf(&vals[slen], "%u,", usec-usec_start);
-                for (i=0; i<nsamp && slen+100<maxlen; i++)
+                for (i=0; i<nsamp && slen+120<maxlen; i++)
                 {
                     uint32_t raw = rx_buff[i];
                     uint16_t adc1_raw = ADC1_RAW_VAL(raw);
                     uint16_t adc2_raw = ADC2_RAW_VAL(raw);
+                    
+                    // Calculate per-sample time offset (microseconds from start)
+                    uint32_t sample_time = (usec - usec_start) + (i * 1000000 / sample_rate);
                     
                     // Convert to 12-bit binary string
                     char adc1_bin[13], adc2_bin[13];
@@ -628,17 +643,16 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
                     adc1_bin[12] = '\0';
                     adc2_bin[12] = '\0';
                     
-                    // Output: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE
-                    slen += sprintf(&vals[slen], "%s%u,%s,%4.3f,%u,%s,%4.3f", 
-                        (i > 0 || data_format == FMT_USEC) ? "," : "",
+                    // Output: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE, TIME_us
+                    slen += sprintf(&vals[slen], "%u,%s,%4.3f,%u,%s,%4.3f,%u\n", 
                         adc1_raw,
                         adc1_bin,
                         ADC_VOLTAGE(adc1_raw),
                         adc2_raw,
                         adc2_bin,
-                        ADC_VOLTAGE(adc2_raw));
+                        ADC_VOLTAGE(adc2_raw),
+                        sample_time);
                 }
-                slen += sprintf(&vals[slen], "\n");
                 if (verbose)
                 {
                     for (int i=0; i<nsamp*4; i++)
