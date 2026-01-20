@@ -19,6 +19,12 @@
 // To compile
 // gcc -Wall -o rpi_disp_dma rpi_disp_dma.c rpi_dma_utils.c && gcc -Wall -o rpi_adc_stream rpi_adc_stream.c rpi_dma_utils.c
 
+// To run
+// sudo ./rpi_adc_stream (if one sample ra)
+// sudo ./rpi_adc_stream -c (continuous mode)
+// sudo ./rpi_adc_stream -b (buffer info)
+// sudo ./rpi_adc_stream -c -b (continuous + buffer info)
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -149,7 +155,7 @@ int fifo_fd;
 
 // Command-line variables
 int in_chans=1, sample_count=0, sample_rate=SAMPLE_RATE;
-int data_format, testmode, verbose, lockstep, continuous;  // Add 'continuous'
+int data_format, testmode, verbose, lockstep, continuous, show_buffer_info;  // Add 'show_buffer_info'
 uint32_t pwm_range, samp_total, overrun_total, fifo_size;
 char *fifo_name;
 
@@ -178,6 +184,7 @@ void spi_cs(int set);
 void spi_xfer(uint8_t *txd, uint8_t *rxd, int len);
 void spi_disable(void);
 void disp_spi(void);
+void disp_buffer_info(int nsamp);  // Add this declaration
 
 // Main program
 int main(int argc, char *argv[])
@@ -192,6 +199,9 @@ int main(int argc, char *argv[])
         {
             switch (toupper(argv[args][1]))
             {
+            case 'B':                   // -B: show buffer info
+                show_buffer_info = 1;
+                break;
             case 'C':                   // -C: continuous single-sample mode
                 continuous = 1;
                 break;
@@ -251,6 +261,11 @@ int main(int argc, char *argv[])
     signal(SIGINT, terminate);
     pwm_range = (PWM_FREQ * 2) / sample_rate;
     f = init_spi(SPI_FREQ);
+    
+    // Show buffer info if requested
+    if (show_buffer_info)
+        disp_buffer_info(sample_count);
+    
     if (testmode)
     {
         printf("Testing %1.3f MHz SPI frequency: ", f/1e6);
@@ -269,7 +284,13 @@ int main(int argc, char *argv[])
         {
             // Continuous mode: keep reading until Ctrl+C
             printf("Continuous mode (press Ctrl+C to stop)\n");
-            printf("ADC1_RAW,ADC1_BIN,ADC1_V,ADC2_RAW,ADC2_BIN,ADC2_V,TIME_us\n");
+            
+            if (show_buffer_info)
+                disp_buffer_info(0);
+            
+            printf("ADC1_RAW,ADC1_BIN,ADC1_V,ADC2_RAW,ADC2_BIN,ADC2_V,TIME_us,BUFF_USED\n");
+            
+            uint32_t buff_used = 0;
             
             while (1)
             {
@@ -282,6 +303,9 @@ int main(int argc, char *argv[])
                 uint32_t t_end = *REG32(usec_regs, USEC_TIME);
                 uint32_t elapsed = t_end - t_start;
                 
+                // Track buffer usage (bytes used so far)
+                buff_used += SAMP_SIZE;
+                
                 // Convert to binary strings
                 char adc1_bin[13], adc2_bin[13];
                 for (int b = 11; b >= 0; b--) {
@@ -291,10 +315,11 @@ int main(int argc, char *argv[])
                 adc1_bin[12] = '\0';
                 adc2_bin[12] = '\0';
                 
-                printf("%4u,     %s,     %.9f V,      %4u,     %s,     %.9f V,     %u us\n", 
-                       adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val),
-                       adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val),
-                       elapsed);
+                printf("%u.     %4u,     %s,     %.9f V,     %4u,     %s,     %.9f V,     %u us,     %u bytes\n",
+                    samp_total,   
+                    adc1_val, adc1_bin, ADC_VOLTAGE(adc1_val),
+                    adc2_val, adc2_bin, ADC_VOLTAGE(adc2_val),
+                    elapsed, buff_used);
                 
                 samp_total++;
                 
@@ -365,6 +390,7 @@ void fail(char *s)
 void terminate(int sig)
 {
     printf("Closing\n");
+
     spi_disable();
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
@@ -379,7 +405,7 @@ void terminate(int sig)
     if (fifo_name)
         destroy_fifo(fifo_name, fifo_fd);
     if (samp_total)
-        printf("Total samples %u, overruns %u\n", samp_total, overrun_total);
+        printf("Total samples %u, overruns %u, buffer utilization = %u bytes\n", samp_total, overrun_total, samp_total * SAMP_SIZE);
     exit(0);
 }
 
@@ -816,6 +842,31 @@ void disp_spi(void)
     while (spi_regstrs[i][0])
         printf("%-4s %08X ", spi_regstrs[i++], *p++);
     printf("\n");
+}
+
+// Display buffer information
+void disp_buffer_info(int nsamp)
+{
+    printf("\n=== Buffer Information ===\n");
+    printf("MAX_SAMPS:        %d samples\n", MAX_SAMPS);
+    printf("SAMP_SIZE:        %d bytes per sample\n", SAMP_SIZE);
+    printf("BUFF_LEN:         %d bytes (%d KB)\n", BUFF_LEN, BUFF_LEN / 1024);
+    printf("MAX_BUFFS:        %d (ping-pong buffers)\n", MAX_BUFFS);
+    printf("VC_MEM_SIZE:      %d bytes (%d KB)\n", VC_MEM_SIZE, VC_MEM_SIZE / 1024);
+    printf("STREAM_BUFFLEN:   %d bytes\n", STREAM_BUFFLEN);
+    printf("rx_buff size:     %u bytes\n", (unsigned int)sizeof(rx_buff));
+    printf("stream_buff size: %u bytes\n", (unsigned int)sizeof(stream_buff));
+    if (nsamp > 0)
+    {
+        printf("Current samples:  %d\n", nsamp);
+        printf("Current buffer:   %d bytes\n", nsamp * SAMP_SIZE);
+    }
+    if (fifo_fd > 0)
+    {
+        printf("FIFO free space:  %u bytes\n", fifo_freespace(fifo_fd));
+        printf("FIFO total size:  %u bytes\n", fifo_size);
+    }
+    printf("==========================\n\n");
 }
 
 // EOF
