@@ -18,12 +18,16 @@
 
 // To compile
 // gcc -Wall -o rpi_disp_dma rpi_disp_dma.c rpi_dma_utils.c && gcc -Wall -o rpi_adc_stream rpi_adc_stream.c rpi_dma_utils.c
+// make
+// make clean
 
 // To run
 // sudo ./rpi_adc_stream (if one sample ra)
 // sudo ./rpi_adc_stream -c (continuous mode)
 // sudo ./rpi_adc_stream -b (buffer info)
 // sudo ./rpi_adc_stream -c -b (continuous + buffer info)
+
+
 
 #include <stdint.h>
 #include <stdlib.h>
