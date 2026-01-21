@@ -44,11 +44,11 @@
 
 #define VERSION "0.20"
 
-#define SAMPLE_RATE     100     // Default & max sample rate (samples/sec)
-#define MAX_SAMPLE_RATE 50000
+#define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
+#define MAX_SAMPLE_RATE 200000  // Max sample rate - 200 kHz
 
 // PWM definitions: divisor, and reload value
-#define PWM_FREQ        1000000
+#define PWM_FREQ        1000000  // 1 MHz PWM for high-speed sampling
 #define PWM_VALUE       2
 
 // ADC sample size (4 bytes for dual ADC in one 32-bit transfer)
@@ -85,7 +85,7 @@
 #define ADC_REQUEST(c)  {0xFF, 0xFF, 0x00, 0x00}
 
 // Non-cached memory size
-#define MAX_SAMPS       1024
+#define MAX_SAMPS       2048    // Increased to support 2000 samples per block
 #define SAMP_SIZE       4
 #define BUFF_LEN        (MAX_SAMPS * SAMP_SIZE)
 #define MAX_BUFFS       2
@@ -104,8 +104,8 @@
 
 // SPI clock frequency
 #define MIN_SPI_FREQ    10000
-#define MAX_SPI_FREQ    1000000
-#define SPI_FREQ        1000000
+#define MAX_SPI_FREQ    1000000  // 1 MHz
+#define SPI_FREQ        1000000  // 1 MHz
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -140,7 +140,7 @@ char *spi_regstrs[] = {"CS", "FIFO", "CLK", "DLEN", "LTOH", "DC", ""};
 uint32_t usec_start;
 
 // Buffer for streaming output, and raw Rx data
-#define STREAM_BUFFLEN  10000
+#define STREAM_BUFFLEN  200000  // Increased for larger sample blocks
 char stream_buff[STREAM_BUFFLEN];
 uint32_t rx_buff[MAX_SAMPS];
 
@@ -327,8 +327,9 @@ int main(int argc, char *argv[])
                 
                 samp_total++;
                 
-                // Delay based on sample rate
-                usleep(1000000 / sample_rate);
+                // Only use delay for low sample rates
+                if (sample_rate < 10000)
+                    usleep(1000000 / sample_rate);
             }
         }
         else
