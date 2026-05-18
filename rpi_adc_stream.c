@@ -147,7 +147,7 @@ uint32_t rx_buff[MAX_SAMPS];
 // fcntl constant to get free FIFO length
 #define F_GETPIPE_SZ    1032
 
-// Virtual memory pointers to acceess peripherals & memory
+// Virtual memory pointers to access peripherals & memory
 extern MEM_MAP gpio_regs, dma_regs, clk_regs, pwm_regs;
 MEM_MAP vc_mem, spi_regs, usec_regs;
 
@@ -675,7 +675,7 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
                     adc2_bin[12] = '\0';
                     
                     // Output: ADC1_RAW, ADC1_BINARY, ADC1_VOLTAGE, ADC2_RAW, ADC2_BINARY, ADC2_VOLTAGE, TIME_us
-                    slen += sprintf(&vals[slen], "%u,%s,%4.3f,%u,%s,%4.3f,%u\n", 
+                    slen += sprintf(&vals[slen], "%u,   %s,   %4.3f,   %u,   %s,   %4.3f,   %u\n", 
                         adc1_raw,
                         adc1_bin,
                         ADC_VOLTAGE(adc1_raw),
