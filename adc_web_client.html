@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raspberry Pi ADC Stream</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f0f0f0;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .controls {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 0 5px;
+            font-size: 16px;
+            cursor: pointer;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        button:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+        #status {
+            text-align: center;
+            margin-bottom: 20px;
+            font-weight: bold;
+        }
+        .connected {
+            color: green;
+        }
+        .disconnected {
+            color: red;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+        th, td {
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: left;
+        }
+        th {
+            background-color: #f2f2f2;
+            font-weight: bold;
+        }
+        tr:nth-child(even) {
+            background-color: #f9f9f9;
+        }
+        tr:hover {
+            background-color: #f5f5f5;
+        }
+        .data-row {
+            animation: fadeIn 0.5s ease-in;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+        .timestamp {
+            font-family: monospace;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Raspberry Pi ADC Stream Display</h1>
+        
+        <div class="controls">
+            <button id="connectBtn" onclick="connect()">Connect</button>
+            <button id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+        </div>
+        
+        <div id="status" class="disconnected">Disconnected</div>
+        
+        <table id="dataTable">
+            <thead>
+                <tr>
+                    <th>samp_total</th>
+                    <th>adc1_val</th>
+                    <th>adc1_bin</th>
+                    <th>ADC_VOLTAGE(adc1_val)</th>
+                    <th>adc2_val</th>
+                    <th>adc2_bin</th>
+                    <th>ADC_VOLTAGE(adc2_val)</th>
+                    <th>elapsed (μs)</th>
+                    <th>buff_used (bytes)</th>
+                </tr>
+            </thead>
+            <tbody id="dataBody">
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        let ws = null;
+        let reconnectInterval = null;
+
+        function connect() {
+            const serverAddr = prompt("Enter server address:", "ws://localhost:8080");
+            if (!serverAddr) return;
+
+            try {
+                ws = new WebSocket(serverAddr, "adc-stream");
+                
+                ws.onopen = function() {
+                    document.getElementById("status").textContent = "Connected";
+                    document.getElementById("status").className = "connected";
+                    document.getElementById("connectBtn").disabled = true;
+                    document.getElementById("disconnectBtn").disabled = false;
+                    console.log("WebSocket connected");
+                };
+
+                ws.onmessage = function(event) {
+                    const data = JSON.parse(event.data);
+                    displayData(data);
+                };
+
+                ws.onclose = function(event) {
+                    document.getElementById("status").textContent = `Disconnected (${event.code})`;
+                    document.getElementById("status").className = "disconnected";
+                    document.getElementById("connectBtn").disabled = false;
+                    document.getElementById("disconnectBtn").disabled = true;
+                    console.log("WebSocket disconnected");
+                };
+
+                ws.onerror = function(error) {
+                    console.error("WebSocket error:", error);
+                    alert("WebSocket connection error");
+                };
+
+            } catch (error) {
+                console.error("Connection error:", error);
+                alert("Failed to connect");
+            }
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        }
+
+        function displayData(data) {
+            const tbody = document.getElementById("dataBody");
+            
+            // Create new row
+            const row = tbody.insertRow(0);
+            row.className = "data-row";
+            
+            // Add cells
+            const cells = [
+                data.samp_total,
+                data.adc1_val,
+                data.adc1_bin,
+                data.adc1_vol.toFixed(9) + " V",
+                data.adc2_val,
+                data.adc2_bin,
+                data.adc2_vol.toFixed(9) + " V",
+                data.elapsed,
+                data.buff_used
+            ];
+
+            cells.forEach((value, index) => {
+                const cell = row.insertCell(index);
+                cell.textContent = value;
+                if (index === 8) { // buff_used
+                    cell.style.fontWeight = "bold";
+                }
+            });
+
+            // Keep only last 50 rows
+            while (tbody.rows.length > 50) {
+                tbody.deleteRow(tbody.rows.length - 1);
+            }
+        }
+
+        // Auto-reconnect on page load (optional)
+        window.addEventListener("load", function() {
+            // Uncomment to auto-connect on load
+            // connect();
+        });
+
+        // Handle before unload
+        window.addEventListener("beforeunload", function() {
+            disconnect();
+        });
+    </script>
+</body>
+</html>
