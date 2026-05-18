@@ -15,26 +15,8 @@
 // limitations under the License.
 //
 
-// Raspberry Pi hardware version (0 to 4)
+// Raspberry Pi hardware version (0 to 4) - used as defaults
 #define RPI_VERSION     2
-
-#if RPI_VERSION == 0
-#define PHYS_REG_BASE   PI_01_REG_BASE
-#define CLOCK_HZ        250000000
-#define SPI_CLOCK_HZ    400000000
-#elif RPI_VERSION == 1
-#define PHYS_REG_BASE   PI_01_REG_BASE
-#define CLOCK_HZ        250000000
-#define SPI_CLOCK_HZ    250000000
-#elif RPI_VERSION==2 || RPI_VERSION==3
-#define PHYS_REG_BASE   PI_23_REG_BASE
-#define CLOCK_HZ        250000000
-#define SPI_CLOCK_HZ    250000000
-#elif RPI_VERSION==4
-#define PHYS_REG_BASE   PI_4_REG_BASE
-#define CLOCK_HZ        375000000
-#define SPI_CLOCK_HZ    200000000
-#endif
 
 // Location of peripheral registers in physical memory
 #define PI_01_REG_BASE  0x20000000  // Pi Zero or 1
@@ -43,6 +25,32 @@
 
 // Location of peripheral registers in bus memory
 #define BUS_REG_BASE    0x7E000000
+
+#if RPI_VERSION == 0
+#define DEFAULT_PHYS_REG_BASE   PI_01_REG_BASE
+#define DEFAULT_CLOCK_HZ        250000000
+#define DEFAULT_SPI_CLOCK_HZ    400000000
+#elif RPI_VERSION == 1
+#define DEFAULT_PHYS_REG_BASE   PI_01_REG_BASE
+#define DEFAULT_CLOCK_HZ        250000000
+#define DEFAULT_SPI_CLOCK_HZ    250000000
+#elif RPI_VERSION==2 || RPI_VERSION==3
+#define DEFAULT_PHYS_REG_BASE   PI_23_REG_BASE
+#define DEFAULT_CLOCK_HZ        250000000
+#define DEFAULT_SPI_CLOCK_HZ    250000000
+#elif RPI_VERSION==4
+#define DEFAULT_PHYS_REG_BASE   PI_4_REG_BASE
+#define DEFAULT_CLOCK_HZ        375000000
+#define DEFAULT_SPI_CLOCK_HZ    200000000
+#endif
+
+extern uint32_t phys_reg_base;
+extern uint32_t clock_hz;
+extern uint32_t spi_clock_hz;
+
+#define PHYS_REG_BASE   phys_reg_base
+#define CLOCK_HZ        clock_hz
+#define SPI_CLOCK_HZ    spi_clock_hz
 
 // If non-zero, print debug information
 #define DEBUG           0
