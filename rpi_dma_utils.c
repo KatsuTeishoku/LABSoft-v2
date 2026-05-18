@@ -34,10 +34,55 @@ char *dma_regstrs[] = {"DMA CS", "CB_AD", "TI", "SRCE_AD", "DEST_AD",
 
 // Virtual memory pointers to acceess GPIO, DMA and PWM from user space
 MEM_MAP pwm_regs, gpio_regs, dma_regs, clk_regs;
+uint32_t phys_reg_base = DEFAULT_PHYS_REG_BASE;
+uint32_t clock_hz = DEFAULT_CLOCK_HZ;
+uint32_t spi_clock_hz = DEFAULT_SPI_CLOCK_HZ;
+static int periph_base_inited;
+
+static void init_periph_base(void)
+{
+    FILE *fp;
+    uint8_t buf[8];
+    uint32_t base = DEFAULT_PHYS_REG_BASE;
+
+    if (periph_base_inited)
+        return;
+    periph_base_inited = 1;
+
+    if ((fp = fopen("/proc/device-tree/soc/ranges", "rb")) != NULL)
+    {
+        if (fread(buf, 1, sizeof(buf), fp) == sizeof(buf))
+            base = (buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7];
+        fclose(fp);
+    }
+
+    phys_reg_base = base;
+    if (base == PI_01_REG_BASE)
+    {
+        clock_hz = 250000000;
+        spi_clock_hz = 400000000;
+    }
+    else if (base == PI_23_REG_BASE)
+    {
+        clock_hz = 250000000;
+        spi_clock_hz = 250000000;
+    }
+    else if (base == PI_4_REG_BASE)
+    {
+        clock_hz = 375000000;
+        spi_clock_hz = 200000000;
+    }
+    else
+    {
+        clock_hz = DEFAULT_CLOCK_HZ;
+        spi_clock_hz = DEFAULT_SPI_CLOCK_HZ;
+    }
+}
 
 // Use mmap to obtain virtual address, given physical
 void *map_periph(MEM_MAP *mp, void *phys, int size)
 {
+    init_periph_base();
     mp->phys = phys;
     mp->size = PAGE_ROUNDUP(size);
     mp->bus = (uint8_t *)phys - (uint8_t *)PHYS_REG_BASE + (uint8_t *)BUS_REG_BASE;
@@ -325,21 +370,6 @@ void stop_pwm(void)
     }
 }
 
-// Auto-detect peripheral base address from device tree
-// uint32_t get_phys_reg_base(void)
-// {
-//     FILE *fp;
-//     uint8_t buf[8];
-//     uint32_t base = 0x3F000000;  // Default for Pi 2/3/Zero2W
-    
-//     if ((fp = fopen("/proc/device-tree/soc/ranges", "rb")) != NULL)
-//     {
-//         if (fread(buf, 1, 8, fp) == 8)
-//             base = (buf[4] << 24) | (buf[5] << 16) | (buf[6] << 8) | buf[7];
-//         fclose(fp);
-//     }
-//     printf("Detected peripheral base: 0x%08X\n", base);
-//     return base;
-// }
+// EOF
 
 // EOF

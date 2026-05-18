@@ -25,11 +25,11 @@
 // sudo ./rpi_adc_stream (if one sample ra)
 // sudo ./rpi_adc_stream -c (continuous mode)
 // sudo ./rpi_adc_stream -b (buffer info)
-// sudo ./rpi_adc_stream -c -b (continuous + buffer info)
+// sudo ./rpi_adc_stream_web -c -b (continuous + buffer info)
 
-// libwebsockets
+// libwebsockets (-G # = set target frame #, -O = WebServer print)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 200000
-
+// sudo ./rpi_adc_stream_web -W -N 2000 -G 15 -O
 
 
 #include <stdint.h>
@@ -45,6 +45,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <arpa/inet.h>
+#include <time.h>
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
@@ -188,7 +189,8 @@ typedef struct __attribute__((packed)) {
 enum {
     WS_CTRL_START = 1,
     WS_CTRL_STOP = 2,
-    WS_CTRL_SET = 3
+    WS_CTRL_SET = 3,
+    WS_CTRL_RTT = 4
 };
 
 #define WS_MAX_PAYLOAD (sizeof(WS_DATA_HDR) + (MAX_SAMPS * sizeof(uint32_t)))
@@ -200,6 +202,12 @@ uint32_t pwm_range, samp_total, overrun_total, fifo_size;
 char *fifo_name;
 int websocket_enabled;
 int websocket_port = 8080;
+int ws_print;
+int ws_target_fps = 15;
+int ws_target_fps_set;
+int sample_rate_set;
+int ws_single;
+int ws_force_dma;
 
 typedef struct {
     uint32_t last_seq;
@@ -219,6 +227,8 @@ static int ws_ctrl_pending;
 static uint32_t ws_next_sample_rate;
 static uint32_t ws_next_sample_count;
 static uint32_t ws_next_flags;
+static uint32_t ws_last_rtt_us;
+static uint32_t ws_exec_times[MAX_SAMPS];
 
 void terminate(int sig);
 void map_devices(void);
@@ -233,6 +243,7 @@ void adc_stream_wait(void);
 void adc_stream_stop(void);
 int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
 int adc_stream_ws(MEM_MAP *mp, int nsamp);
+int adc_stream_ws_single(int nsamp);
 void dma_wait(int chan);
 void do_streaming(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
 int create_fifo(char *fname);
@@ -252,6 +263,65 @@ void ws_stop(void);
 void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, uint32_t rate);
 static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags);
 static void ws_set_streaming(int on);
+
+static void format_timestamp(char *buf, size_t len)
+{
+    struct timespec ts;
+    struct tm tmv;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    localtime_r(&ts.tv_sec, &tmv);
+    snprintf(buf, len, "%04d-%02d-%02d %02d:%02d:%02d.%06ld",
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+             tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ts.tv_nsec / 1000);
+}
+
+static void bin12(uint16_t v, char out[13])
+{
+    for (int i = 11; i >= 0; i--)
+        out[11 - i] = (v & (1u << i)) ? '1' : '0';
+    out[12] = '\0';
+}
+
+static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
+                           uint32_t count, uint32_t t0_us, uint32_t rate, uint32_t base_sample)
+{
+    char ts[64];
+    uint32_t rtt_us;
+
+    format_timestamp(ts, sizeof(ts));
+    pthread_mutex_lock(&ws_ctrl_mu);
+    rtt_us = ws_last_rtt_us;
+    pthread_mutex_unlock(&ws_ctrl_mu);
+
+    printf("%s, RTT_us=%u\n", ts, rtt_us);
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint32_t raw = samples[i];
+        uint16_t adc1_raw = ADC1_RAW_VAL(raw);
+        uint16_t adc2_raw = ADC2_RAW_VAL(raw);
+        char adc1_bin[13], adc2_bin[13];
+        uint32_t exec_time = t0_us;
+        uint32_t sample_num = base_sample + i;
+        uint32_t buff_used = (sample_num + 1) * SAMP_SIZE;
+
+        if (exec_times)
+            exec_time = exec_times[i];
+        else if (rate > 0)
+            exec_time = t0_us + (i * 1000000 / rate);
+
+        bin12(adc1_raw, adc1_bin);
+        bin12(adc2_raw, adc2_bin);
+
+        printf("%u,%u,%s,%.9f,%u,%s,%.9f,%u,%u\n",
+            sample_num,
+            adc1_raw, adc1_bin, ADC_VOLTAGE(adc1_raw),
+            adc2_raw, adc2_bin, ADC_VOLTAGE(adc2_raw),
+            exec_time, buff_used);
+    }
+    fflush(stdout);
+}
 
 static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags)
 {
@@ -307,6 +377,11 @@ static void ws_handle_control_frame(const uint8_t *data, size_t len)
             break;
         case WS_CTRL_SET:
             ws_request_settings(rate, count, flags);
+            break;
+        case WS_CTRL_RTT:
+            pthread_mutex_lock(&ws_ctrl_mu);
+            ws_last_rtt_us = rate;
+            pthread_mutex_unlock(&ws_ctrl_mu);
             break;
         default:
             break;
@@ -487,7 +562,10 @@ int main(int argc, char *argv[])
                 else if (sample_rate > MAX_SAMPLE_RATE)
                     fprintf(stderr, "Error: exceeded max sample rate\n");
                 else
+                {
                     sample_rate = atoi(argv[++args]);
+                    sample_rate_set = 1;
+                }
                 break;
             case 'S':                   // -S: stream into named pipe (FIFO)
                 if (args>=argc-1 || !argv[args+1][0])
@@ -495,11 +573,29 @@ int main(int argc, char *argv[])
                 else
                     fifo_name = argv[++args];
                 break;
+            case 'G':                   // -G: websocket target FPS
+                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
+                    fprintf(stderr, "Error: no fps value\n");
+                else
+                {
+                    ws_target_fps = atoi(argv[++args]);
+                    ws_target_fps_set = 1;
+                }
+                break;
+            case 'D':                   // -D: force DMA mode for websocket
+                ws_force_dma = 1;
+                break;
             case 'P':                   // -P: websocket port
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
                     fprintf(stderr, "Error: no websocket port\n");
                 else
                     websocket_port = atoi(argv[++args]);
+                break;
+            case 'U':                   // -U: websocket single-sample batch mode
+                ws_single = 1;
+                break;
+            case 'O':                   // -O: print websocket stream to stdout
+                ws_print = 1;
                 break;
             case 'T':                   // -T: test mode
                 testmode = 1;
@@ -538,6 +634,13 @@ int main(int argc, char *argv[])
     else if (websocket_enabled)
     {
         int ws_active = 0;
+        if (!sample_rate_set && ws_target_fps > 0 && sample_count > 0)
+        {
+            uint32_t target_rate = sample_count * (uint32_t)ws_target_fps;
+            if (target_rate > MAX_SAMPLE_RATE)
+                target_rate = MAX_SAMPLE_RATE;
+            sample_rate = target_rate;
+        }
 
         if (sample_count < 1)
         {
@@ -554,6 +657,9 @@ int main(int argc, char *argv[])
         ws_set_streaming(1);
         ws_request_settings(sample_rate, sample_count,
                             continuous ? WS_CTRL_FLAG_CONTINUOUS : 0);
+
+        if (!ws_force_dma)
+            ws_single = 1;
 
         while (1)
         {
@@ -588,13 +694,18 @@ int main(int argc, char *argv[])
                 {
                     if (ws_active)
                         adc_stream_stop();
-                    pwm_range = (PWM_FREQ * 2) / sample_rate;
-                    adc_dma_init(&vc_mem, sample_count, 0);
-                    adc_stream_start();
+                    if (!ws_single)
+                    {
+                        pwm_range = (PWM_FREQ * 2) / sample_rate;
+                        adc_dma_init(&vc_mem, sample_count, 0);
+                        adc_stream_start();
+                    }
                     ws_active = 1;
                     usec_start = 0;
                 }
-                if (!adc_stream_ws(&vc_mem, sample_count))
+                if (ws_single)
+                    adc_stream_ws_single(sample_count);
+                else if (!adc_stream_ws(&vc_mem, sample_count))
                     usleep(10);
             }
             else
@@ -975,6 +1086,8 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
     {
         if (dp->states[n])
         {
+            uint32_t block_start = samp_total;
+            uint32_t t0_rel;
             samp_total += nsamp;
             memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*4);
             usec = dp->usecs[n];
@@ -987,11 +1100,61 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             dp->states[n] = 0;
             if (usec_start == 0)
                 usec_start = usec;
-            ws_publish_batch(rx_buff, nsamp, usec - usec_start, sample_rate);
+            t0_rel = usec - usec_start;
+            ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+            if (ws_print)
+                ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
             return 1;
         }
     }
     return 0;
+}
+
+// Fetch samples using single-sample SPI and push as websocket batch
+int adc_stream_ws_single(int nsamp)
+{
+    uint32_t i;
+    uint32_t t0 = 0;
+    uint32_t block_start = samp_total;
+
+    for (i = 0; i < (uint32_t)nsamp; i++)
+    {
+        uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+        uint16_t adc1_val, adc2_val;
+        uint32_t t_end, exec_us, raw;
+
+        adc_get_dual_sample(&adc1_val, &adc2_val);
+        t_end = *REG32(usec_regs, USEC_TIME);
+        exec_us = t_end - t_start;
+
+        if (i == 0)
+            t0 = t_start;
+
+        raw = ((uint32_t)(adc1_val << 2) << 16) | ((uint32_t)(adc2_val << 2) & 0xFFFF);
+        rx_buff[i] = raw;
+        ws_exec_times[i] = exec_us;
+
+        if (sample_rate > 0)
+        {
+            uint32_t target_us = 1000000 / sample_rate;
+            if (exec_us < target_us)
+                usleep(target_us - exec_us);
+        }
+    }
+
+    if (usec_start == 0)
+        usec_start = t0;
+
+    samp_total += nsamp;
+
+    {
+        uint32_t t0_rel = t0 - usec_start;
+        ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+        if (ws_print)
+            ws_print_batch(rx_buff, ws_exec_times, nsamp, t0_rel, sample_rate, block_start);
+    }
+
+    return 1;
 }
 
 // Fetch samples from ADC buffer, return comma-delimited values for both ADCs
