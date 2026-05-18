@@ -227,7 +227,7 @@ static int ws_ctrl_pending;
 static uint32_t ws_next_sample_rate;
 static uint32_t ws_next_sample_count;
 static uint32_t ws_next_flags;
-static uint32_t ws_last_rtt_us;
+static uint32_t ws_last_rtt_1e4_ms;
 static uint32_t ws_exec_times[MAX_SAMPS];
 
 void terminate(int sig);
@@ -286,15 +286,13 @@ static void bin12(uint16_t v, char out[13])
 static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
                            uint32_t count, uint32_t t0_us, uint32_t rate, uint32_t base_sample)
 {
-    char ts[64];
-    uint32_t rtt_us;
+    double rtt_ms;
+    struct timespec batch_ts;
 
-    format_timestamp(ts, sizeof(ts));
+    clock_gettime(CLOCK_REALTIME, &batch_ts);
     pthread_mutex_lock(&ws_ctrl_mu);
-    rtt_us = ws_last_rtt_us;
+    rtt_ms = (double)ws_last_rtt_1e4_ms / 10000.0;
     pthread_mutex_unlock(&ws_ctrl_mu);
-
-    printf("%s, RTT_us=%u\n", ts, rtt_us);
 
     for (uint32_t i = 0; i < count; i++)
     {
@@ -305,20 +303,37 @@ static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
         uint32_t exec_time = t0_us;
         uint32_t sample_num = base_sample + i;
         uint32_t buff_used = (sample_num + 1) * SAMP_SIZE;
+        uint32_t offset_us = 0;
+        char ts[64];
 
         if (exec_times)
             exec_time = exec_times[i];
         else if (rate > 0)
             exec_time = t0_us + (i * 1000000 / rate);
 
+        if (rate > 0)
+            offset_us = (i * 1000000 / rate);
+
+        {
+            struct timespec sample_ts = batch_ts;
+            sample_ts.tv_nsec += (long)offset_us * 1000;
+            if (sample_ts.tv_nsec >= 1000000000L)
+            {
+                sample_ts.tv_sec += sample_ts.tv_nsec / 1000000000L;
+                sample_ts.tv_nsec = sample_ts.tv_nsec % 1000000000L;
+            }
+            format_timestamp(ts, sizeof(ts));
+        }
+
         bin12(adc1_raw, adc1_bin);
         bin12(adc2_raw, adc2_bin);
 
-        printf("%u,%u,%s,%.9f,%u,%s,%.9f,%u,%u\n",
+        printf("%s,%u,%u,%s,%.9f,%u,%s,%.9f,%u,%u,%.4f\n",
+            ts,
             sample_num,
             adc1_raw, adc1_bin, ADC_VOLTAGE(adc1_raw),
             adc2_raw, adc2_bin, ADC_VOLTAGE(adc2_raw),
-            exec_time, buff_used);
+            exec_time, buff_used, rtt_ms);
     }
     fflush(stdout);
 }
@@ -380,7 +395,7 @@ static void ws_handle_control_frame(const uint8_t *data, size_t len)
             break;
         case WS_CTRL_RTT:
             pthread_mutex_lock(&ws_ctrl_mu);
-            ws_last_rtt_us = rate;
+            ws_last_rtt_1e4_ms = rate;
             pthread_mutex_unlock(&ws_ctrl_mu);
             break;
         default:
