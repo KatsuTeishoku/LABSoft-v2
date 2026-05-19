@@ -1,0 +1,96 @@
+body {
+    margin: 0;
+    padding: 0;
+    font-family: 'Roboto', sans-serif;
+}
+
+.parent > div {
+    border: 1px dashed red; /* Temporary border for debugging layout */
+    box-sizing: border-box;
+}
+
+.parent {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    grid-template-rows: auto repeat(4, 1fr);
+    /* gap: px; */
+    margin: 0;
+    padding: 0;
+
+    /* justify-items: center;*/
+    /* align-items: center; */
+
+    /* justify-content: center;
+    align-content: center; */
+}
+    
+.div1 {
+    /* grid-column: 1 / -1; */
+    background-color: #2a2727;
+    padding: 10px;
+    display: flex;
+    align-items: center;
+    
+    justify-self: stretch;
+    align-self: stretch;
+}
+
+.Home_Button {
+    background-color: #2a2727;
+    color: white;
+    border: none;
+    /* padding: 15px; */
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: background-color 0.3s ease;
+}
+
+.Home_Button:hover {
+    background-color: #555555;
+}
+
+.div2 {
+    grid-column: 2 / span 3;
+    grid-row-start: 2;
+    padding-left: 20px;
+}
+
+.div3 {
+    grid-column-start: 4;
+    grid-row-start: 2;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 20px;
+}
+
+.Run_Button {
+    background-color: #28a745;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 4px;
+    font-weight: bold;
+    transition: background-color 0.3s ease;
+}
+
+.Run_Button:hover {
+    background-color: #34ce57;
+}
+
+.div4 {
+    grid-row-start: 3;
+}
+
+.div5 {
+    grid-row-start: 3;
+}
+
+.div6 {
+    grid-row-start: 3;
+}
+
+

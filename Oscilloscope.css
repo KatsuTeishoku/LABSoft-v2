@@ -1,0 +1,204 @@
+
+.parent {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, auto));
+    grid-template-rows: repeat(21, minmax(150, auto));
+    gap: 0px; 
+    margin: 0;
+    padding: 0;
+}
+
+/* .parent > * {
+    border: 1px dashed red;
+} */
+
+.menu1 {
+    grid-column: span 12 / span 12;
+    background-color: white;
+    padding: 8px 5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid #ddd;
+     
+}
+
+.menu1 > a {
+    text-decoration: none;
+    color: black;
+    text-align: center;
+    display: inline-block;
+    font-size: 0.85em;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 1px 3px;
+}
+
+.menu1 > a:hover {
+    opacity: 0.7;
+}
+
+.menu2 {
+    grid-column: span 12 / span 12;
+    grid-row-start: 2;
+    background-color: #eae8eb;
+    padding: 5px 0px;
+    display: flex;
+    /* gap: 5px; */
+    align-items: center;
+    overflow-x: auto;
+}
+
+.menu2 > a {
+    background-color: #dddbde;
+    border-radius: 4px;
+    color: black;
+    text-align: center;
+    text-decoration: none;
+    display: inline-block;
+    font-size: 0.95em;
+    padding: 6px 12px;
+    margin: 0;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s;
+}
+
+.menu2 > a:hover {
+    background-color: #5a5a5a;
+}
+
+.menu2 > a.active {
+    background-color: #0078d4;
+}
+
+.status_bar {
+    grid-column: span 12 / span 12;
+    grid-row-start: 3;
+    background-color: #00aa00; /* Bright green color matching the image */
+    height: 4px; /* Thin line */
+    padding: 0;
+    margin-top: -10px; /* Overrides the grid gap to pull it directly under menu2 */
+    align-self: start; /* Prevents the bar from stretching to fill the 1fr grid row height */
+    font-size: 0; /* Hides any text inside the div to maintain the thin height */
+    border: none;
+    z-index: 10; /* Ensures it renders visually on top if there's any overlap */
+}
+
+/* .channel_1_text {
+    grid-column-start: 10;
+    grid-row-start: 4;
+}
+
+.channel_2_text {
+    grid-column-start: 11;
+    grid-row-start: 4;
+} */
+
+.channel_1_buttons {
+    grid-row: span 8 / span 8;
+    grid-column-start: 10;
+    grid-row-start: 5;
+    background-color: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    text-align: center;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+}
+
+.channel_2_buttons {
+    grid-row: span 8 / span 8;
+    grid-column-start: 11;
+    grid-row-start: 5;
+    background-color: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    text-align: center;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+}
+
+.run_buttons {
+    grid-row: span 4 / span 4;
+    grid-column-start: 12;
+    grid-row-start: 5;
+    background-color: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    text-align: center;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+}
+
+.Horizontal_Offset_text {
+    grid-column-start: 10;
+    grid-row-start: 13;
+    text-align: center;
+    font-weight: normal;
+    align-self: end; /* Push text closer to the box below it */
+    font-size: 0.9rem;
+    color: #333;
+}
+
+.Trigger_text {
+    grid-column: span 2 / span 2;
+    grid-column-start: 11;
+    grid-row-start: 13;
+    text-align: center;
+    font-weight: normal;
+    align-self: end; /* Push text closer to the box below it */
+    font-size: 0.9rem;
+    color: #333;
+}
+
+.Horizontal_Offset_buttons {
+    grid-row: span 8 / span 8;
+    grid-column-start: 10;
+    grid-row-start: 14;
+    text-align: center;
+    font-weight: normal;
+    margin: 6px 0 2px 0;
+    font-size: 0.8rem;
+    color: #333;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+}
+
+.Trigger_Buttons {
+    grid-column: span 2 / span 2;
+    grid-row: span 8 / span 8;
+    grid-column-start: 11;
+    grid-row-start: 14;
+    margin: 6px 0 2px 0;
+    font-size: 0.8rem;
+    color: #333;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    text-align: center;
+}
+
+/* Align and compact the headers (Channel 1, Channel 2, etc.) */
+.channel_1_text, .channel_2_text {
+    text-align: center;
+    font-weight: normal;
+    font-size: 0.9rem;
+    color: #333;
+    align-self: end; /* Push text closer to the box below it */
+}
+
+.Oscilloscope_Canvas {
+    grid-column: span 9 / span 9;
+    grid-row: span 24 / span 24;
+    grid-column-start: 1;
+    grid-row-start: 4;
+
+    body {
+    background-color: rgb(0.1, 0.1, 0.1);
+    color: white;
+    font-family: 'Roboto', sans-serif;
+    }
+
+    .canvas {
+    width: 100%;
+    height: 70vh;
+    }
+}
+
