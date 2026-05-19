@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>LABSoft</title>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="Oscilloscope.css" type="text/css" />
+  </head>
+
+  <body>
+    <div class="parent">
+        <div class="menu1">
+            <a href="#">Workspace</a>
+            <a href="#">Settings</a>
+            <a href="#">Help</a>
+        </div>
+
+        <div class="menu2">
+            <a href="#">Oscilloscope</a>
+            <a href="#">Voltmeter</a>
+            <a href="#">Ohmmeter</a>
+            <a href="#">Function Generator</a>
+            <a href="#">Power Supply</a>
+            <a href="#">Logic Analyzer</a>
+            <a href="#">Digital Circuit Checker</a>
+            <a href="#">LABChecker - Digital</a>
+            <a href="#">Analog Circuit Checker</a>
+            <a href="#">LABChecker - Analog</a>
+        </div>
+
+        <div class="status_bar"></div>
+
+        <div class="channel_1_text">Channel 1</div>
+        
+        <div class="channel_1_buttons">
+            <button>Ch. 1 Enable</button>
+            <br>
+            <button>AC Coupling</button>
+            <p>Scaling</p>
+            <select name="Scaling_Input_1" id="Scaling_Input_1">
+                <option value="x2">x2</option>
+                <option value="x1">x1</option>
+                <option value="x0.5" selected>x0.5</option>
+                <option value="x0.25">x0.25</option>
+                <option value="x0.125">x0.125</option>
+            </select>
+
+            <p>Range</p>
+            <select name="Range_Input_1" id="Range_Input_1">
+                <option value="5 V/div">5 V/div</option>
+                <option value="2 V/div">2 V/div</option>
+                <option value="1 V/div" selected>1 V/div</option>
+                <option value="500 mV/div">500 mV/div</option>
+                <option value="200 mV/div">200 mV/div</option>
+                <option value="100 mV/div">100 mV/div</option>
+                <option value="50 mV/div">50 mV/div</option>
+                <option value="20 mV/div">20 mV/div</option>
+                <option value="10 mV/div">10 mV/div</option>
+                <option value="5 mV/div">5 mV/div</option>
+                <option value="2 mV/div">2 mV/div</option>
+                <option value="1 mV/div">1 mV/div</option>
+                <option value="500 uV/div">500 uV/div</option>
+                <option value="200 uV/div">200 uV/div</option>
+                <option value="100 uV/div">100 uV/div</option>
+            </select>
+
+            <p>Offset</p>
+            <select name="V_Offset_Input_1" id="V_Offset_Input_1">
+                <option value="25 V">25 V</option>
+                <option value="10 V">10 V</option>
+                <option value="5 V">5 V</option>
+                <option value="2 V">2 V</option>
+                <option value="1 V">1 V</option>
+                <option value="500 mV">500 mV</option>
+                <option value="200 mV">200 mV</option>
+                <option value="100 mV">100 mV</option>
+                <option value="50 mV">50 mV</option>
+                <option value="20 mV">20 mV</option>
+                <option value="10 mV">10 mV</option>
+                <option value="5 mV">5 mV</option>
+                <option value="2 mV">2 mV</option>
+                <option value="1 mV">1 mV</option>
+                <option value="0 V" selected>0 V</option>
+                <option value="-1 mV">-1 mV</option>
+                <option value="-2 mV">-2 mV</option>
+                <option value="-5 mV">-5 mV</option>
+                <option value="-10 mV">-10 mV</option>
+                <option value="-20 mV">-20 mV</option>
+                <option value="-50 mV">-50 mV</option>
+                <option value="-100 mV">-100 mV</option>
+                <option value="-200 mV">-200 mV</option>
+                <option value="-500 mV">-500 mV</option>
+                <option value="-1 V">-1 V</option>
+                <option value="-2 V">-2 V</option>
+                <option value="-5 V">-5 V</option>
+                <option value="-10 V">-10 V</option>
+                <option value="-25 V">-25 V</option>
+            </select>
+
+        </div>
+
+        <div class="channel_2_text">Channel 2</div>
+
+        <div class="channel_2_buttons">
+            <button>Ch. 2 Enable</button> 
+            <br>
+            <button>AC Coupling</button>
+            <p>Scaling</p>
+            <select name="Scaling_Input_2" id="Scaling_Input_2">
+                <option value="x2">x2</option>
+                <option value="x1">x1</option>
+                <option value="x0.5" selected>x0.5</option>
+                <option value="x0.25">x0.25</option>
+                <option value="x0.125">x0.125</option>
+            </select>
+
+            <p>Range</p>
+            <select name="Range_Input_2" id="Range_Input_2">
+                <option value="5 V/div">5 V/div</option>
+                <option value="2 V/div">2 V/div</option>
+                <option value="1 V/div" selected>1 V/div</option>
+                <option value="500 mV/div">500 mV/div</option>
+                <option value="200 mV/div">200 mV/div</option>
+                <option value="100 mV/div">100 mV/div</option>
+                <option value="50 mV/div">50 mV/div</option>
+                <option value="20 mV/div">20 mV/div</option>
+                <option value="10 mV/div">10 mV/div</option>
+                <option value="5 mV/div">5 mV/div</option>
+                <option value="2 mV/div">2 mV/div</option>
+                <option value="1 mV/div">1 mV/div</option>
+                <option value="500 uV/div">500 uV/div</option>
+                <option value="200 uV/div">200 uV/div</option>
+                <option value="100 uV/div">100 uV/div</option>
+            </select>
+
+            <p>Offset</p>
+            <select name="V_Offset_Input_2" id="V_Offset_Input_2">
+                <option value="25 V">25 V</option>
+                <option value="10 V">10 V</option>
+                <option value="5 V">5 V</option>
+                <option value="2 V">2 V</option>
+                <option value="1 V">1 V</option>
+                <option value="500 mV">500 mV</option>
+                <option value="200 mV">200 mV</option>
+                <option value="100 mV">100 mV</option>
+                <option value="50 mV">50 mV</option>
+                <option value="20 mV">20 mV</option>
+                <option value="10 mV">10 mV</option>
+                <option value="5 mV">5 mV</option>
+                <option value="2 mV">2 mV</option>
+                <option value="1 mV">1 mV</option>
+                <option value="0 V" selected>0 V</option>
+                <option value="-1 mV">-1 mV</option>
+                <option value="-2 mV">-2 mV</option>
+                <option value="-5 mV">-5 mV</option>
+                <option value="-10 mV">-10 mV</option>
+                <option value="-20 mV">-20 mV</option>
+                <option value="-50 mV">-50 mV</option>
+                <option value="-100 mV">-100 mV</option>
+                <option value="-200 mV">-200 mV</option>
+                <option value="-500 mV">-500 mV</option>
+                <option value="-1 V">-1 V</option>
+                <option value="-2 V">-2 V</option>
+                <option value="-5 V">-5 V</option>
+                <option value="-10 V">-10 V</option>
+                <option value="-25 V">-25 V</option>
+            </select>
+        </div>
+
+        <div class="run_buttons">
+            <button>Single</button>
+            <br>
+            <button>Run</button>
+            <p>Mode</p>
+            <select name="Mode_Input" id="Mode_Input">
+                <option value="Auto" selected>Repeated</option>
+                <option value="Normal">Screen</option>
+                <option value="Single">Record</option>
+            </select>
+        </div>
+
+
+        <div class="Horizontal_Offset_text">Horizontal</div>
+
+        <div class="Horizontal_Offset_buttons">
+            <p>Horizontal Offset</p>
+            <select name="H_Offset_Value" id="H_Offset_Value">
+                <option value="100 s">100 s</option>
+                <option value="50 s">50 s</option>
+                <option value="20 s">20 s</option>
+                <option value="10 s">10 s</option>
+                <option value="5 s">5 s</option>
+                <option value="2 s">2 s</option>
+                <option value="1 s">1 s</option>
+                <option value="500 ms">500 ms</option>
+                <option value="200 ms">200 ms</option>
+                <option value="100 ms">100 ms</option>
+                <option value="50 ms">50 ms</option>
+                <option value="20 ms">20 ms</option>
+                <option value="10 ms">10 ms</option>
+                <option value="5 ms">5 ms</option>
+                <option value="2 ms">2 ms</option>
+                <option value="1 ms">1 ms</option>
+                <option value="500 us">500 us</option>
+                <option value="200 us">200 us</option>
+                <option value="100 us">100 us</option>
+                <option value="50 us">50 us</option>
+                <option value="20 us">20 us</option>
+                <option value="10 us">10 us</option>
+                <option value="5 us">5 us</option>
+                <option value="2 us">2 us</option>
+                <option value="1 us">1 us</option>
+                <option value="0 s" selected>0 s</option>
+                <option value="-1 us">-1 us</option>
+                <option value="-2 us">-2 us</option>
+                <option value="-5 us">-5 us</option>
+                <option value="-10 us">-10 us</option>
+                <option value="-20 us">-20 us</option>
+                <option value="-50 us">-50 us</option>
+                <option value="-100 us">-100 us</option>
+                <option value="-200 us">-200 us</option>
+                <option value="-500 us">-500 us</option>
+                <option value="-1 ms">-1 ms</option>
+                <option value="-2 ms">-2 ms</option>
+                <option value="-5 ms">-5 ms</option>
+                <option value="-10 ms">-10 ms</option>
+                <option value="-20 ms">-20 ms</option>
+                <option value="-50 ms">-50 ms</option>
+                <option value="-100 ms">-100 ms</option>
+                <option value="-200 ms">-200 ms</option>
+                <option value="-500 ms">-500 ms</option>
+                <option value="-1 s">-1 s</option>
+                <option value="-2 s">-2 s</option>
+                <option value="-5 s">-5 s</option>
+                <option value="-10 s">-10 s</option>
+                <option value="-20 s">-20 s</option>
+                <option value="-50 s">-50 s</option>
+                <option value="-100 s">-100 s</option>
+            </select>
+
+            <p>Time per Division</p>
+            <select name="time_per_div" id="time_per_div">
+                <option value="200 s/div">200 s/div</option>
+                <option value="120 s/div">120 s/div</option>
+                <option value="100 s/div">100 s/div</option>
+                <option value="60 s/div">60 s/div</option>
+                <option value="30 s/div">30 s/div</option>
+                <option value="20 s/div">20 s/div</option>
+                <option value="10 s/div">10 s/div</option>
+                <option value="5 s/div">5 s/div</option>
+                <option value="2 s/div">2 s/div</option>
+                <option value="1 s/div">1 s/div</option>
+                <option value="500 ms/div">500 ms/div</option>
+                <option value="200 ms/div">200 ms/div</option>
+                <option value="100 ms/div">100 ms/div</option>
+                <option value="50 ms/div">50 ms/div</option>
+                <option value="20 ms/div">20 ms/div</option>
+                <option value="10 ms/div">10 ms/div</option>
+                <option value="5 ms/div" selected>5 ms/div</option>
+                <option value="2 ms/div">2 ms/div</option>
+                <option value="1 ms/div">1 ms/div</option>
+                <option value="500 us/div">500 us/div</option>
+                <option value="200 us/div">200 us/div</option>
+                <option value="100 us/div">100 us/div</option>
+                <option value="50 us/div">50 us/div</option>
+                <option value="20 us/div">20 us/div</option>
+                <option value="10 us/div">10 us/div</option>
+                <option value="5 us/div">5 us/div</option>
+                <option value="2 us/div">2 us/div</option>
+                <option value="1 us/div">1 us/div</option>
+            </select>
+
+            <p>Samples</p>
+            <select name="number_of_samples" id="number_of_samples">
+                <option value="2000">2000</option>
+                <option value="1000">1000</option>
+                <option value="500" selected>500</option>
+                <option value="200">200</option>
+                <option value="100">100</option>
+                <option value="50">50</option>
+                <option value="20">20</option>
+            </select>
+
+            <p>Sampling Rate</p>
+            <select name="sampling_rate" id="sampling_rate">
+                <option value="6.67 Hz">6.67 Hz</option>
+                <option value="16.67 Hz">16.67 Hz</option>
+                <option value="40 Hz">40 Hz</option>
+                <option value="100 Hz">100 Hz</option>
+                <option value="200 Hz">200 Hz</option>
+                <option value="400 Hz">400 Hz</option>
+                <option value="1 kHz">1 kHz</option>
+                <option value="2 kHz">2 kHz</option>
+                <option value="4 kHz">4 kHz</option>
+                <option value="10 kHz">10 kHz</option>
+                <option value="20 kHz">20 kHz</option>
+                <option value="40 kHz" selected>40 kHz</option>
+                <option value="100 kHz">100 kHz</option>
+                <option value="200 kHz">200 kHz</option>
+            </select>
+        </div>
+
+        <div class="Trigger_text">Trigger</div>
+
+        <div class="Trigger_Buttons">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <!-- Column 1 -->
+                <div>
+                    <p>Mode</p>
+                    <select name="Trigger_Mode" id="Trigger_Mode">
+                        <option value="None" selected>None</option>
+                        <option value="Normal">Normal</option>
+                        <option value="Auto">Auto</option>
+                    </select>
+
+                    <p>Source</p>
+                    <select name="Trigger_Source" id="Trigger_Source">
+                        <option value="Ch. 1" selected>Channel 1</option>
+                        <option value="Ch. 2">Channel 2</option>
+                    </select>
+
+                    <p>Type</p>
+                    <select name="Trigger_Type" id="Trigger_Type">
+                        <option value="Edge" selected>Edge</option>
+                    </select>
+
+                    <p>Condition</p>
+                    <select name="Trigger_Condition" id="Trigger_Condition">
+                        <option value="Rising" selected>Rising</option>
+                        <option value="Falling">Falling</option>
+                        <option value="Either">Either</option>
+                    </select>
+                </div>
+
+                <!-- Column 2 -->
+                <div>
+                    <p>Level</p>
+                    <select name="Trigger_Level" id="Trigger_Level">
+                        <option value="25 V">25 V</option>
+                        <option value="10 V">10 V</option>
+                        <option value="5 V">5 V</option>
+                        <option value="2 V">2 V</option>
+                        <option value="1 V">1 V</option>
+                        <option value="500 mV">500 mV</option>
+                        <option value="200 mV">200 mV</option>
+                        <option value="100 mV">100 mV</option>
+                        <option value="50 mV">50 mV</option>
+                        <option value="20 mV">20 mV</option>
+                        <option value="10 mV">10 mV</option>
+                        <option value="5 mV">5 mV</option>
+                        <option value="2 mV">2 mV</option>
+                        <option value="1 mV">1 mV</option>
+                        <option value="0 V" selected>0 V</option>
+                        <option value="-1 mV">-1 mV</option>
+                        <option value="-2 mV">-2 mV</option>
+                        <option value="-5 mV">-5 mV</option>
+                        <option value="-10 mV">-10 mV</option>
+                        <option value="-20 mV">-20 mV</option>
+                        <option value="-50 mV">-50 mV</option>
+                        <option value="-100 mV">-100 mV</option>
+                        <option value="-200 mV">-200 mV</option>
+                        <option value="-500 mV">-500 mV</option>
+                        <option value="-1 V">-1 V</option>
+                        <option value="-2 V">-2 V</option>
+                        <option value="-5 V">-5 V</option>
+                        <option value="-10 V">-10 V</option>
+                        <option value="-25 V">-25 V</option>
+                    </select>
+                </div>
+            </div>
+            
+        </div>
+
+        <div class="Oscilloscope_Canvas">
+            <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
+
+            <div style="position: relative; width: 1000px; height: 600px;">
+                <canvas id="my_canvas" style="width: 100%; height: 100%; background: black;"></canvas>
+                <div id="labels" style="position: absolute; bottom: 10px; left: 10px; color: #0f0; font-family: monospace;">
+                    CH1: 200mV/div | CH2: 200mV/div | Time: 1ms/div
+                </div>
+            </div>
+
+            <!-- 1. Load the WebglPlot library from CDN FIRST -->
+            <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
+
+            <!-- 2. Load your custom JS code SECOND -->
+            <script src="Oscilloscope.js"></script>
+
+            <div>
+            <canvas class="canvas" id="my_canvas"></canvas>
+            </div>
+
+        </div>
+    </div>
+
+
+    <script>
+        // Get references to the dropdowns and the label div
+        const rangeInput1 = document.getElementById("Range_Input_1");
+        const rangeInput2 = document.getElementById("Range_Input_2");
+        const timePerDiv = document.getElementById("time_per_div");
+        const labelsDiv = document.getElementById("labels");
+
+        // Function to update the text based on current dropdown selections
+        function updateLabels() {
+            const ch1Value = rangeInput1.value;
+            const ch2Value = rangeInput2.value;
+            const timeValue = timePerDiv.value;
+            
+            labelsDiv.innerText = `CH1: ${ch1Value} | CH2: ${ch2Value} | Time: ${timeValue}`;
+        }
+
+        // Add event listeners so the text updates whenever a user changes a dropdown
+        rangeInput1.addEventListener("change", updateLabels);
+        rangeInput2.addEventListener("change", updateLabels);
+        timePerDiv.addEventListener("change", updateLabels);
+
+        // Call the function immediately to set the initial text on page load
+        updateLabels();
+    </script>
+  </body>
+</html>
+    
