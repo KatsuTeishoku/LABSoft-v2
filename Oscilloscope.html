@@ -39,9 +39,9 @@
             <button>AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_1" id="Scaling_Input_1">
-                <option value="x2">x2</option>
-                <option value="x1">x1</option>
-                <option value="x0.5" selected>x0.5</option>
+                <option value="x3">x2</option>
+                <option value="x2">x1</option>
+                <option value="x1" selected>x0.5</option>
                 <option value="x0.25">x0.25</option>
                 <option value="x0.125">x0.125</option>
             </select>
@@ -74,7 +74,7 @@
                 <option value="1 V">1 V</option>
                 <option value="500 mV">500 mV</option>
                 <option value="200 mV">200 mV</option>
-                <option value="100 mV">100 mV</option>
+                <option value="0 V">0 V</option>
                 <option value="50 mV">50 mV</option>
                 <option value="20 mV">20 mV</option>
                 <option value="10 mV">10 mV</option>
@@ -93,6 +93,7 @@
                 <option value="-500 mV">-500 mV</option>
                 <option value="-1 V">-1 V</option>
                 <option value="-2 V">-2 V</option>
+                <option value="-2.5 V">-2.5 V</option>
                 <option value="-5 V">-5 V</option>
                 <option value="-10 V">-10 V</option>
                 <option value="-25 V">-25 V</option>
@@ -351,7 +352,7 @@
                         <option value="5 mV">5 mV</option>
                         <option value="2 mV">2 mV</option>
                         <option value="1 mV">1 mV</option>
-                        <option value="0 V" selected>0 V</option>
+                        <option value="0 V">0 V</option>
                         <option value="-1 mV">-1 mV</option>
                         <option value="-2 mV">-2 mV</option>
                         <option value="-5 mV">-5 mV</option>
@@ -375,6 +376,12 @@
         <div class="Oscilloscope_Canvas">
             <div style="position: relative; width: 1000px; height: 600px;">
                 <canvas id="my_canvas" style="width: 100%; height: 100%; background: black;"></canvas>
+                <div id="grid_overlay" style="position: absolute; inset: 0; pointer-events: none;">
+                    <div id="y_labels_header" style="position: absolute; top: 2px; left: 6px; right: 6px; display: flex; justify-content: space-between; font-family: monospace; font-size: 12px;"></div>
+                    <div id="y_labels_left" style="position: absolute; top: 0; left: 6px; height: 100%; width: 40px; color: #ffff00; font-family: monospace; font-size: 12px;"></div>
+                    <div id="y_labels_right" style="position: absolute; top: 0; right: 6px; height: 100%; width: 40px; color: #00cec8; font-family: monospace; font-size: 12px; text-align: right;"></div>
+                    <div id="x_labels" style="position: absolute; bottom: 24px; left: 50px; right: 50px; height: 16px; color: #0f0; font-family: monospace; font-size: 12px;"></div>
+                </div>
                 <div id="labels" style="position: absolute; bottom: 10px; left: 10px; color: #0f0; font-family: monospace;">
                     CH1: 200mV/div | CH2: 200mV/div | Time: 1ms/div
                 </div>
