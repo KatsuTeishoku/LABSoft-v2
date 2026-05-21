@@ -44,7 +44,7 @@ type ctrlFrame struct {
 
 func main() {
 	// Replace with your Raspberry Pi Zero's IP address
-	piIP := "169.254.79.139:8080"
+	piIP := "169.254.149.90:8080"
 	url := "ws://" + piIP + "/ws"
 
 	sampleCount := uint32(2000)
