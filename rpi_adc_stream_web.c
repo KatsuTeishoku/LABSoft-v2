@@ -151,6 +151,7 @@ int fifo_fd;
 #define WS_CTRL_MAGIC         0x41444343u  // 'ADCC'
 #define WS_CTRL_VERSION       1
 #define WS_CTRL_FLAG_CONTINUOUS 0x1u
+#define WS_PING_INTERVAL_US 1000000u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -193,6 +194,8 @@ int ws_force_dma;
 
 typedef struct {
     uint32_t last_seq;
+    uint64_t last_ping_us;
+    int ping_in_flight;
 } WS_CLIENT_STATE;
 
 static struct lws_context *ws_ctx;
@@ -258,6 +261,14 @@ static void format_timestamp(char *buf, size_t len)
              tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ts.tv_nsec / 1000);
 }
 
+static uint64_t ws_now_us(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ((uint64_t)ts.tv_sec * 1000000u) + ((uint64_t)ts.tv_nsec / 1000u);
+}
+
 static void bin12(uint16_t v, char out[13])
 {
     for (int i = 11; i >= 0; i--)
@@ -268,13 +279,17 @@ static void bin12(uint16_t v, char out[13])
 static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
                            uint32_t count, uint32_t t0_us, uint32_t rate, uint32_t base_sample)
 {
-    double rtt_ms;
+    uint32_t rtt_1e4_ms;
+    uint32_t rtt_ms_whole;
+    uint32_t rtt_ms_frac;
     struct timespec batch_ts;
 
     clock_gettime(CLOCK_REALTIME, &batch_ts);
     pthread_mutex_lock(&ws_ctrl_mu);
-    rtt_ms = (double)ws_last_rtt_1e4_ms / 10000.0;
+    rtt_1e4_ms = ws_last_rtt_1e4_ms;
     pthread_mutex_unlock(&ws_ctrl_mu);
+    rtt_ms_whole = rtt_1e4_ms / 10000u;
+    rtt_ms_frac = rtt_1e4_ms % 10000u;
 
     for (uint32_t i = 0; i < count; i++)
     {
@@ -310,12 +325,12 @@ static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
         bin12(adc1_raw, adc1_bin);
         bin12(adc2_raw, adc2_bin);
 
-        printf("%s,%u,%u,%s,%.9f,%u,%s,%.9f,%u,%u,%.4f\n",
+        printf("%s,%u,%u,%s,%.9f,%u,%s,%.9f,%u,%u,%u.%04u\n",
             ts,
             sample_num,
             adc1_raw, adc1_bin, ADC_VOLTAGE(adc1_raw),
             adc2_raw, adc2_bin, ADC_VOLTAGE(adc2_raw),
-            exec_time, buff_used, rtt_ms);
+            exec_time, buff_used, rtt_ms_whole, rtt_ms_frac);
     }
     fflush(stdout);
 }
@@ -394,8 +409,27 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
     {
         case LWS_CALLBACK_ESTABLISHED:
             if (ps)
+            {
                 ps->last_seq = 0;
+                ps->last_ping_us = 0;
+                ps->ping_in_flight = 0;
+            }
             lws_callback_on_writable(wsi);
+            break;
+        case LWS_CALLBACK_RECEIVE_PONG:
+            if (ps && ps->ping_in_flight && ps->last_ping_us)
+            {
+                uint64_t now_us = ws_now_us();
+                uint64_t rtt_us = now_us - ps->last_ping_us;
+                uint64_t rtt_1e4_ms = rtt_us * 10u;
+
+                if (rtt_1e4_ms > UINT32_MAX)
+                    rtt_1e4_ms = UINT32_MAX;
+                pthread_mutex_lock(&ws_ctrl_mu);
+                ws_last_rtt_1e4_ms = (uint32_t)rtt_1e4_ms;
+                pthread_mutex_unlock(&ws_ctrl_mu);
+                ps->ping_in_flight = 0;
+            }
             break;
         case LWS_CALLBACK_RECEIVE:
             if (lws_frame_is_binary(wsi))
@@ -404,6 +438,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         case LWS_CALLBACK_SERVER_WRITEABLE:
         {
             uint8_t buf[LWS_PRE + WS_MAX_PAYLOAD];
+            uint8_t ping_buf[LWS_PRE + 1];
             size_t n = 0;
             uint32_t seq = 0;
 
@@ -422,6 +457,20 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
                     return -1;
                 if (ps)
                     ps->last_seq = seq;
+            }
+            else if (ps)
+            {
+                uint64_t now_us = ws_now_us();
+
+                if (!ps->ping_in_flight &&
+                    (!ps->last_ping_us || now_us - ps->last_ping_us >= WS_PING_INTERVAL_US))
+                {
+                    ping_buf[LWS_PRE] = 0;
+                    if (lws_write(wsi, &ping_buf[LWS_PRE], 1, LWS_WRITE_PING) < 0)
+                        return -1;
+                    ps->last_ping_us = now_us;
+                    ps->ping_in_flight = 1;
+                }
             }
             lws_callback_on_writable(wsi);
             break;
