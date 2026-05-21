@@ -189,6 +189,10 @@
     grid-row: span 24 / span 24;
     grid-column-start: 1;
     grid-row-start: 4;
+    --plot-width: 1000px;
+    --plot-height: 600px;
+    --y-axis-width: 120px;
+    --pad-width: 45px;
 
     body {
     background-color: rgb(0.1, 0.1, 0.1);
@@ -200,5 +204,158 @@
     width: 100%;
     height: 70vh;
     }
+}
+
+.Oscilloscope_Canvas .scope_frame {
+    display: inline-block;
+    box-sizing: border-box;
+    background-color: #000;
+    border: 1px solid #3a3a3a;
+    padding: 6px 6px 8px;
+}
+
+.Oscilloscope_Canvas .scope_header {
+    display: grid;
+    grid-template-columns: var(--y-axis-width) var(--plot-width) var(--pad-width);
+    width: calc(var(--y-axis-width) + var(--plot-width) + var(--pad-width));
+    height: 22px;
+    align-items: center;
+}
+
+.Oscilloscope_Canvas .scope_pad {
+    height: 100%;
+    background-color: #000;
+}
+
+.Oscilloscope_Canvas .scope_panel {
+    display: grid;
+    grid-template-columns: var(--y-axis-width) var(--plot-width) var(--pad-width);
+    /* column-gap: 12px; */
+    align-items: start;
+    width: calc(var(--y-axis-width) + var(--plot-width) + var(--pad-width));
+}
+
+.Oscilloscope_Canvas .y_axis {
+    width: var(--y-axis-width);
+    height: var(--plot-height);
+    position: relative;
+    overflow: visible;
+    font-family: monospace;
+    font-size: 12px;
+    background-color: #000;
+}
+
+.Oscilloscope_Canvas .y_labels_header {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    height: 100%;
+    line-height: 1;
+    padding: 2px 4px;
+    background-color: #000;
+}
+
+.Oscilloscope_Canvas .y_labels_header > span {
+    display: block;
+}
+
+.Oscilloscope_Canvas .y_labels_header > span:first-child {
+    text-align: center;
+}
+
+.Oscilloscope_Canvas .y_labels_header > span:last-child {
+    text-align: center;
+}
+
+.Oscilloscope_Canvas .y_labels_rows {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 6px;
+    height: 100%;
+}
+
+.Oscilloscope_Canvas .y_labels_col {
+    position: relative;
+    height: 100%;
+}
+
+.Oscilloscope_Canvas .y_labels_col > div {
+    width: 100%;
+    text-align: center;
+}
+
+.Oscilloscope_Canvas .y_labels_ch1 {
+    color: #ffff00;
+    text-align: left;
+}
+
+.Oscilloscope_Canvas .y_labels_ch2 {
+    color: #00cec8;
+    text-align: right;
+}
+
+.Oscilloscope_Canvas .plot_column {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    position: relative;
+    z-index: 1;
+}
+
+.Oscilloscope_Canvas .plot_pad {
+    width: var(--pad-width);
+    height: calc(var(--plot-height) + 26px + 10px);
+    background-color: #000;
+    z-index: 0;
+}
+
+.Oscilloscope_Canvas .plot_area {
+    position: relative;
+    width: var(--plot-width);
+    height: var(--plot-height);
+    background: black;
+    border: 1px solid #3a3a3a;
+}
+
+.Oscilloscope_Canvas .grid_canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.Oscilloscope_Canvas .scope_canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    position: relative;
+    z-index: 2;
+}
+
+.Oscilloscope_Canvas .grid_overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.Oscilloscope_Canvas .legend_labels {
+    position: absolute;
+    bottom: 10px;
+    left: 10px;
+    color: #0f0;
+    font-family: monospace;
+}
+
+.Oscilloscope_Canvas .x_labels {
+    position: relative;
+    width: var(--plot-width);
+    height: 26px;
+    margin-top: 10px;
+    color: #0f0;
+    font-family: monospace;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: visible;
+    line-height: 1;
 }
 
