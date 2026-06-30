@@ -1,10 +1,20 @@
 //go:build js && wasm
 // +build js,wasm
 
-// To build and compile
+// To build and compile (Power Shell)
 // $env:GOOS="js"
 // $env:GOARCH="wasm"
 // go build -o stream_webClient.wasm
+
+// Build and Compile CMD
+// CMD
+// F:
+// cd F:\Lenovo Slim 5i Pro - Jhaycee\USC MS CPE-A1\LABSoft\[WebGL]\websocket\test
+// set GOOS=js
+// set GOARCH=wasm
+// go build -o stream_webClient.wasm stream_webClient_wasm.go
+
+// cd C:\Users\eisse\OneDrive\Desktop\USC\USC MS CPE-A1\LABSoft\[WebGL]\websocket\test
 
 package main
 
@@ -35,9 +45,9 @@ var (
 )
 
 func main() {
-	wsURL := getStringConfig("LABSOFT_WS_URL", "ws://LabSoftv2/ws")
+	wsURL := getStringConfig("LABSOFT_WS_URL", "ws://lab2pi0host.local:8080/ws")
 	sampleCount := getUint32Config("LABSOFT_SAMPLE_COUNT", 2000)
-	targetFps := getUint32Config("LABSOFT_TARGET_FPS", 15)
+	targetFps := getUint32Config("LABSOFT_TARGET_FPS", 30)
 	sampleRate := sampleCount * targetFps
 	if rateOverride := getUint32Config("LABSOFT_SAMPLE_RATE", 0); rateOverride > 0 {
 		sampleRate = rateOverride
