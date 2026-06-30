@@ -42,6 +42,15 @@ const ch2Controls = {
 };
 const timePerDivControl = document.getElementById("time_per_div");
 const hOffsetControl = document.getElementById("H_Offset_Value");
+const triggerControls = {
+  mode: document.getElementById("Trigger_Mode"),
+  source: document.getElementById("Trigger_Source"),
+  slope: document.getElementById("Trigger_Condition"),
+  level: document.getElementById("Trigger_Level"),
+  slider: document.getElementById("Trigger_Level_Slider"),
+  value: document.getElementById("Trigger_Level_Value"),
+  marker: document.getElementById("Trigger_Level_Marker")
+};
 const yLabelsHeader = document.getElementById("y_labels_header");
 const yLabelsLeft = document.getElementById("y_labels_left");
 const yLabelsRight = document.getElementById("y_labels_right");
@@ -52,6 +61,17 @@ const channelConfig = {
   ch2: { scale: 1, vPerDiv: 1, offset: 0 }
 };
 
+const triggerConfig = {
+  hysteresisVolts: 0.02,
+  autoFallbackMs: 40
+};
+
+const triggerState = {
+  armed: false,
+  lastTriggerIndex: 0,
+  autoSearchStartedAt: 0
+};
+
 let sampleOffset = 0;
 
 function plotSamples(ch1, ch2) {
@@ -59,14 +79,144 @@ function plotSamples(ch1, ch2) {
   if (count <= 0) {
     return;
   }
+  const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
+  const slope = triggerControls.slope ? triggerControls.slope.value : "Rising";
+  const triggerLevel = getTriggerLevelVolts();
+  const sourceSamples = source === "Ch. 2" ? ch2 : ch1;
+
+  let triggerIndex = 0;
+  if (mode === "None") {
+    triggerState.lastTriggerIndex = 0;
+  } else {
+    const triggerResult = findTriggerIndex(sourceSamples, count, mode, slope, triggerLevel, triggerConfig.hysteresisVolts);
+    if (triggerResult.found) {
+      triggerIndex = triggerResult.index;
+      triggerState.lastTriggerIndex = triggerIndex;
+    } else if (triggerResult.holdPrevious) {
+      return;
+    } else {
+      triggerIndex = triggerResult.fallbackIndex;
+      triggerState.lastTriggerIndex = triggerIndex;
+    }
+  }
+
   const offset = ((sampleOffset % count) + count) % count;
+  const startIndex = (triggerIndex + offset) % count;
   for (let i = 0; i < count; i++) {
-    const srcIndex = i - offset < 0 ? i - offset + count : i - offset;
+    const srcIndex = (startIndex + i) % count;
     line1.setY(i, voltsToY(ch1[srcIndex], channelConfig.ch1));
     line2.setY(i, voltsToY(ch2[srcIndex], channelConfig.ch2));
   }
 }
 window.plotSamples = plotSamples;
+
+function getTriggerLevelVolts() {
+  if (triggerControls.slider) {
+    const sliderValue = parseFloat(triggerControls.slider.value);
+    if (Number.isFinite(sliderValue)) {
+      return sliderValue;
+    }
+  }
+  return parseVolts(triggerControls.level ? triggerControls.level.value : "0 V");
+}
+
+function setTriggerLevelVolts(volts, syncSelect = true) {
+  const limited = Math.max(-25, Math.min(25, volts));
+  if (triggerControls.slider) {
+    triggerControls.slider.value = String(limited);
+  }
+  if (syncSelect && triggerControls.level) {
+    let closestOption = triggerControls.level.options[0];
+    let closestDistance = Number.POSITIVE_INFINITY;
+    for (const option of triggerControls.level.options) {
+      const optionVolts = parseVolts(option.value || option.textContent);
+      const distance = Math.abs(optionVolts - limited);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closestOption = option;
+      }
+    }
+    triggerControls.level.value = closestOption.value;
+  }
+  updateTriggerOverlay();
+}
+
+function resetTriggerState() {
+  triggerState.armed = false;
+  triggerState.autoSearchStartedAt = 0;
+}
+
+function findTriggerIndex(samples, count, mode, slope, thresholdVolts, hysteresisVolts) {
+  const rising = slope !== "Falling";
+  const lowerBand = thresholdVolts - hysteresisVolts;
+  const upperBand = thresholdVolts + hysteresisVolts;
+  let armed = triggerState.armed;
+
+  for (let i = 0; i < count; i++) {
+    const sample = samples[i];
+
+    if (rising) {
+      if (!armed) {
+        if (sample <= lowerBand) {
+          armed = true;
+        }
+      } else if (sample >= upperBand) {
+        triggerState.armed = false;
+        triggerState.autoSearchStartedAt = 0;
+        return { found: true, index: i };
+      }
+    } else {
+      if (!armed) {
+        if (sample >= upperBand) {
+          armed = true;
+        }
+      } else if (sample <= lowerBand) {
+        triggerState.armed = false;
+        triggerState.autoSearchStartedAt = 0;
+        return { found: true, index: i };
+      }
+    }
+  }
+
+  triggerState.armed = armed;
+
+  if (mode === "Normal") {
+    return { found: false, holdPrevious: true };
+  }
+
+  if (mode === "Auto") {
+    const now = (window.performance && typeof window.performance.now === "function") ? window.performance.now() : Date.now();
+    if (!triggerState.autoSearchStartedAt) {
+      triggerState.autoSearchStartedAt = now;
+      return { found: false, holdPrevious: true };
+    }
+    if (now - triggerState.autoSearchStartedAt >= triggerConfig.autoFallbackMs) {
+      triggerState.autoSearchStartedAt = 0;
+      return { found: false, fallbackIndex: 0 };
+    }
+    return { found: false, holdPrevious: true };
+  }
+
+  return { found: false, fallbackIndex: 0 };
+}
+
+function updateTriggerOverlay() {
+  const marker = triggerControls.marker;
+  const valueLabel = triggerControls.value;
+  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
+  const triggerLevel = getTriggerLevelVolts();
+  const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+  const normalized = voltsToY(triggerLevel, sourceConfig);
+  const percentTop = ((1 - normalized) / 2) * 100;
+
+  if (marker) {
+    marker.style.top = `${Math.max(0, Math.min(100, percentTop))}%`;
+  }
+  if (valueLabel) {
+    valueLabel.textContent = `${formatNumber(triggerLevel)} V`;
+  }
+}
 
 function voltsToY(v, cfg) {
   const scaled = v * cfg.scale;
@@ -322,6 +472,7 @@ function refreshConfig() {
   updateChannelConfig(channelConfig.ch1, ch1Controls, 1);
   updateChannelConfig(channelConfig.ch2, ch2Controls, 1);
   updateGrid();
+  updateTriggerOverlay();
 }
 
 if (ch1Controls.scale) ch1Controls.scale.addEventListener("change", refreshConfig);
@@ -332,6 +483,21 @@ if (ch2Controls.range) ch2Controls.range.addEventListener("change", refreshConfi
 if (ch2Controls.offset) ch2Controls.offset.addEventListener("change", refreshConfig);
 if (timePerDivControl) timePerDivControl.addEventListener("change", updateGrid);
 if (hOffsetControl) hOffsetControl.addEventListener("change", updateGrid);
+if (triggerControls.mode) triggerControls.mode.addEventListener("change", resetTriggerState);
+if (triggerControls.source) triggerControls.source.addEventListener("change", updateTriggerOverlay);
+if (triggerControls.slope) triggerControls.slope.addEventListener("change", resetTriggerState);
+if (triggerControls.level) {
+  triggerControls.level.addEventListener("change", function () {
+    setTriggerLevelVolts(parseVolts(triggerControls.level.value), false);
+    resetTriggerState();
+  });
+}
+if (triggerControls.slider) {
+  triggerControls.slider.addEventListener("input", function () {
+    setTriggerLevelVolts(parseFloat(triggerControls.slider.value), true);
+    resetTriggerState();
+  });
+}
 
 function newFrame() {
   wglp.update();
@@ -339,3 +505,4 @@ function newFrame() {
 }
 requestAnimationFrame(newFrame);
 refreshConfig();
+setTriggerLevelVolts(parseVolts(triggerControls.level ? triggerControls.level.value : "0 V"), false);

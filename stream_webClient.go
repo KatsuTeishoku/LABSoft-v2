@@ -44,8 +44,11 @@ type ctrlFrame struct {
 
 func main() {
 	// Replace with your Raspberry Pi Zero's IP address
-	piIP := "169.254.149.90:8080"
-	url := "ws://" + piIP + "/ws"
+	piIP := os.Getenv("LABSOFT_WS_URL")
+	if piIP == "" {
+		piIP = "ws://lab2pi0host.local:8080/ws"
+	}
+	url := piIP
 
 	sampleCount := uint32(2000)
 	targetFps := uint32(15)

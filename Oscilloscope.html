@@ -310,9 +310,9 @@
                 <div>
                     <p>Mode</p>
                     <select name="Trigger_Mode" id="Trigger_Mode">
-                        <option value="None" selected>None</option>
+                        <option value="None">None</option>
                         <option value="Normal">Normal</option>
-                        <option value="Auto">Auto</option>
+                        <option value="Auto" selected>Auto</option>
                     </select>
 
                     <p>Source</p>
@@ -390,9 +390,15 @@
                         <div class="plot_area">
                             <canvas id="grid_canvas" class="grid_canvas"></canvas>
                             <canvas id="my_canvas" class="scope_canvas"></canvas>
+                            <div id="Trigger_Level_Marker" class="trigger_level_marker"></div>
                             <div id="labels" class="legend_labels">
                                 CH1: 200mV/div | CH2: 200mV/div | Time: 1ms/div
                             </div>
+                        </div>
+                        <div class="trigger_axis_row">
+                            <label for="Trigger_Level_Slider" class="trigger_axis_label">Trigger Level</label>
+                            <input id="Trigger_Level_Slider" class="trigger_level_slider" type="range" min="-25" max="25" step="0.01" value="0">
+                            <div id="Trigger_Level_Value" class="trigger_level_value">0.00 V</div>
                         </div>
                         <div id="x_labels" class="x_labels"></div>
                     </div>
@@ -403,7 +409,7 @@
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
             <script src="Oscilloscope.js"></script>
             <script>
-                window.LABSOFT_WS_URL = "ws://169.254.149.90:8080/ws";
+                window.LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws";
                 window.LABSOFT_VREF = 5.0;
             </script>
             <script src="wasm_exec.js"></script>
