@@ -322,6 +322,7 @@
     height: 18px;
     -webkit-appearance: none;
     appearance: none;
+    background: #000;
     accent-color: #ff9b21;
 }
 
@@ -340,7 +341,7 @@
     border-radius: 50%;
     background: #ffcc7a;
     border: 2px solid #2b2b2b;
-    box-shadow: 0 0 6px rgba(255, 155, 33, 0.7);
+    /* box-shadow: 0 0 6px rgba(255, 155, 33, 0.7); */
 }
 
 .Oscilloscope_Canvas .trigger_level_slider::-moz-range-track {
@@ -355,7 +356,7 @@
     border-radius: 50%;
     background: #ffcc7a;
     border: 2px solid #2b2b2b;
-    box-shadow: 0 0 6px rgba(255, 155, 33, 0.7);
+    /* box-shadow: 0 0 6px rgba(255, 155, 33, 0.7); */
 }
 
 .Oscilloscope_Canvas .trigger_axis_row {
@@ -386,7 +387,7 @@
     right: 0;
     height: 0;
     border-top: 2px dashed #ff9b21;
-    box-shadow: 0 0 6px rgba(255, 155, 33, 0.7);
+    /* box-shadow: 0 0 6px rgba(255, 155, 33, 0.7); */
     pointer-events: none;
 }
 

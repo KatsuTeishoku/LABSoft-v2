@@ -7,7 +7,11 @@ canvas.width = Math.round(canvasCssWidth * devicePixelRatio);
 canvas.height = Math.round(canvasCssHeight * devicePixelRatio);
 
 const numX = canvas.width;
+const acquisitionSampleCount = window.LABSOFT_SAMPLE_COUNT || numX;
+const displaySampleCount = Math.min(window.LABSOFT_DISPLAY_SAMPLES || 500, acquisitionSampleCount, numX);
+const triggerSearchRunway = Math.max(1, acquisitionSampleCount - displaySampleCount);
 window.LABSOFT_PLOT_POINTS = numX;
+window.LABSOFT_DISPLAY_POINTS = displaySampleCount;
 if (!window.LABSOFT_SAMPLE_COUNT) {
   window.LABSOFT_SAMPLE_COUNT = numX;
 }
@@ -20,13 +24,13 @@ const gridLineColor = "rgba(160, 160, 160, 0.35)";
 
 // --- Setup Channel 1 (Red Sine) ---
 const color1 = new WebglPlotBundle.ColorRGBA(255, 255, 0, 1); // Note: Colors are 0-1, not 0-255
-const line1 = new WebglPlotBundle.WebglLine(color1, numX);
+const line1 = new WebglPlotBundle.WebglLine(color1, displaySampleCount);
 line1.arrangeX();
 wglp.addLine(line1);
 
 // --- Setup Channel 2 (Blue Square) ---
 const color2 = new WebglPlotBundle.ColorRGBA(0, 206, 200, 1);
-const line2 = new WebglPlotBundle.WebglLine(color2, numX);
+const line2 = new WebglPlotBundle.WebglLine(color2, displaySampleCount);
 line2.arrangeX();
 wglp.addLine(line2);
 
@@ -74,9 +78,46 @@ const triggerState = {
 
 let sampleOffset = 0;
 
+function getVisibleVoltageSpan(cfg) {
+  const voltsPerDiv = cfg && Number.isFinite(cfg.vPerDiv) && cfg.vPerDiv > 0 ? cfg.vPerDiv : 1;
+  return voltsPerDiv * (verticalDivisions / 2);
+}
+
+function updateTriggerSliderRange() {
+  if (!triggerControls.slider) {
+    return;
+  }
+  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
+  const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
+
+  triggerControls.slider.min = String(-visibleSpan);
+  triggerControls.slider.max = String(visibleSpan);
+
+  const currentValue = getTriggerLevelVolts();
+  const limited = Math.max(-visibleSpan, Math.min(visibleSpan, currentValue));
+  triggerControls.slider.value = String(limited);
+
+  if (triggerControls.level) {
+    let closestOption = triggerControls.level.options[0];
+    let closestDistance = Number.POSITIVE_INFINITY;
+    for (const option of triggerControls.level.options) {
+      const optionVolts = parseVolts(option.value || option.textContent);
+      const distance = Math.abs(optionVolts - limited);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closestOption = option;
+      }
+    }
+    triggerControls.level.value = closestOption.value;
+  }
+}
+
 function plotSamples(ch1, ch2) {
-  const count = Math.min(ch1.length, ch2.length, numX);
-  if (count <= 0) {
+  const sourceLength = Math.min(ch1.length, ch2.length, acquisitionSampleCount);
+  const searchCount = Math.min(sourceLength, triggerSearchRunway);
+  const renderCount = Math.min(sourceLength, displaySampleCount);
+  if (searchCount <= 0 || renderCount <= 0) {
     return;
   }
   const mode = triggerControls.mode ? triggerControls.mode.value : "None";
@@ -89,7 +130,8 @@ function plotSamples(ch1, ch2) {
   if (mode === "None") {
     triggerState.lastTriggerIndex = 0;
   } else {
-    const triggerResult = findTriggerIndex(sourceSamples, count, mode, slope, triggerLevel, triggerConfig.hysteresisVolts);
+    const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+    const triggerResult = findTriggerIndex(sourceSamples, searchCount, mode, slope, triggerLevel, triggerConfig.hysteresisVolts, sourceConfig);
     if (triggerResult.found) {
       triggerIndex = triggerResult.index;
       triggerState.lastTriggerIndex = triggerIndex;
@@ -101,10 +143,11 @@ function plotSamples(ch1, ch2) {
     }
   }
 
-  const offset = ((sampleOffset % count) + count) % count;
-  const startIndex = (triggerIndex + offset) % count;
-  for (let i = 0; i < count; i++) {
-    const srcIndex = (startIndex + i) % count;
+  const offset = ((sampleOffset % renderCount) + renderCount) % renderCount;
+  const maxStartIndex = Math.max(0, searchCount - renderCount);
+  const startIndex = Math.min(Math.max(0, triggerIndex + offset), maxStartIndex);
+  for (let i = 0; i < renderCount; i++) {
+    const srcIndex = startIndex + i;
     line1.setY(i, voltsToY(ch1[srcIndex], channelConfig.ch1));
     line2.setY(i, voltsToY(ch2[srcIndex], channelConfig.ch2));
   }
@@ -122,7 +165,10 @@ function getTriggerLevelVolts() {
 }
 
 function setTriggerLevelVolts(volts, syncSelect = true) {
-  const limited = Math.max(-25, Math.min(25, volts));
+  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
+  const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
+  const limited = Math.max(-visibleSpan, Math.min(visibleSpan, volts));
   if (triggerControls.slider) {
     triggerControls.slider.value = String(limited);
   }
@@ -147,14 +193,14 @@ function resetTriggerState() {
   triggerState.autoSearchStartedAt = 0;
 }
 
-function findTriggerIndex(samples, count, mode, slope, thresholdVolts, hysteresisVolts) {
+function findTriggerIndex(samples, count, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig) {
   const rising = slope !== "Falling";
   const lowerBand = thresholdVolts - hysteresisVolts;
   const upperBand = thresholdVolts + hysteresisVolts;
   let armed = triggerState.armed;
 
   for (let i = 0; i < count; i++) {
-    const sample = samples[i];
+    const sample = toDisplayedVolts(samples[i], sourceConfig);
 
     if (rising) {
       if (!armed) {
@@ -201,13 +247,20 @@ function findTriggerIndex(samples, count, mode, slope, thresholdVolts, hysteresi
   return { found: false, fallbackIndex: 0 };
 }
 
+function toDisplayedVolts(sampleVolts, cfg) {
+  const scale = cfg && Number.isFinite(cfg.scale) ? cfg.scale : 1;
+  const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
+  return sampleVolts * scale + offset;
+}
+
 function updateTriggerOverlay() {
   const marker = triggerControls.marker;
   const valueLabel = triggerControls.value;
   const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
   const triggerLevel = getTriggerLevelVolts();
   const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
-  const normalized = voltsToY(triggerLevel, sourceConfig);
+  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
+  const normalized = visibleSpan > 0 ? triggerLevel / visibleSpan : 0;
   const percentTop = ((1 - normalized) / 2) * 100;
 
   if (marker) {
@@ -471,6 +524,8 @@ function updateAxisLabels() {
 function refreshConfig() {
   updateChannelConfig(channelConfig.ch1, ch1Controls, 1);
   updateChannelConfig(channelConfig.ch2, ch2Controls, 1);
+  resetTriggerState();
+  updateTriggerSliderRange();
   updateGrid();
   updateTriggerOverlay();
 }
@@ -484,7 +539,10 @@ if (ch2Controls.offset) ch2Controls.offset.addEventListener("change", refreshCon
 if (timePerDivControl) timePerDivControl.addEventListener("change", updateGrid);
 if (hOffsetControl) hOffsetControl.addEventListener("change", updateGrid);
 if (triggerControls.mode) triggerControls.mode.addEventListener("change", resetTriggerState);
-if (triggerControls.source) triggerControls.source.addEventListener("change", updateTriggerOverlay);
+if (triggerControls.source) triggerControls.source.addEventListener("change", function () {
+  updateTriggerSliderRange();
+  updateTriggerOverlay();
+});
 if (triggerControls.slope) triggerControls.slope.addEventListener("change", resetTriggerState);
 if (triggerControls.level) {
   triggerControls.level.addEventListener("change", function () {
@@ -505,4 +563,4 @@ function newFrame() {
 }
 requestAnimationFrame(newFrame);
 refreshConfig();
-setTriggerLevelVolts(parseVolts(triggerControls.level ? triggerControls.level.value : "0 V"), false);
+setTriggerLevelVolts(0, false);
