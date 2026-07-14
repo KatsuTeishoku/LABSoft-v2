@@ -30,6 +30,7 @@ const (
 	ctrlVersion = 1
 
 	ctrlStart = 1
+	ctrlStop  = 2
 	ctrlSet   = 3
 
 	adcVref = 5.0
@@ -91,6 +92,33 @@ func main() {
 	ws.Set("onmessage", onMsg)
 	ws.Set("onerror", onErr)
 	ws.Set("onclose", onClose)
+
+	// Live acquisition control from the UI, so changing Samples / Sampling Rate
+	// re-sends ctrlSet without reloading the page.
+	//   LABSOFT_setAcquisition(sampleRate, sampleCount) -> bool
+	// A sampleRate of 0 stops the stream (ctrlStop); otherwise it re-sends
+	// ctrlSet followed by ctrlStart.
+	js.Global().Set("LABSOFT_setAcquisition", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) < 2 {
+			return false
+		}
+		if ws.IsUndefined() || ws.IsNull() {
+			return false
+		}
+		// WebSocket.OPEN == 1
+		if ws.Get("readyState").Int() != 1 {
+			return false
+		}
+		rate := uint32(args[0].Int())
+		count := uint32(args[1].Int())
+		if rate == 0 || count == 0 {
+			_ = sendCtrl(ctrlStop, 0, 0, 0)
+			return true
+		}
+		_ = sendCtrl(ctrlSet, rate, count, 0)
+		_ = sendCtrl(ctrlStart, 0, 0, 0)
+		return true
+	}))
 
 	select {}
 }
