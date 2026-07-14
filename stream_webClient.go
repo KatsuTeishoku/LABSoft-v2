@@ -51,7 +51,7 @@ func main() {
 	url := piIP
 
 	sampleCount := uint32(2000)
-	targetFps := uint32(15)
+	targetFps := uint32(30)
 	sampleRate := sampleCount * targetFps
 	flags := uint32(0)
 	printSamples := true

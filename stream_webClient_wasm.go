@@ -58,9 +58,6 @@ func main() {
 	ws = js.Global().Get("WebSocket").New(wsURL, []interface{}{"adc-stream"})
 	ws.Set("binaryType", "arraybuffer")
 
-	ch1 := make([]float32, int(sampleCount))
-	ch2 := make([]float32, int(sampleCount))
-
 	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		_ = sendCtrl(ctrlSet, sampleRate, sampleCount, 0)
 		_ = sendCtrl(ctrlStart, 0, 0, 0)
@@ -75,11 +72,10 @@ func main() {
 			return nil
 		}
 
-		u8 := js.Global().Get("Uint8Array").New(data)
-		buf := make([]byte, u8.Get("byteLength").Int())
-		js.CopyBytesToGo(buf, u8)
-
-		processBatch(buf, ch1, ch2)
+		ingest := js.Global().Get("ingestWebSocketFrame")
+		if ingest.Type() == js.TypeFunction {
+			ingest.Invoke(data)
+		}
 		return nil
 	})
 	onErr = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -112,50 +108,6 @@ func sendCtrl(opcode uint16, sampleRate, sampleCount, flags uint32) error {
 	js.CopyBytesToJS(u8, buf)
 	ws.Call("send", u8)
 	return nil
-}
-
-func processBatch(msg []byte, ch1, ch2 []float32) {
-	if len(msg) < 16 {
-		return
-	}
-	if binary.BigEndian.Uint32(msg[0:4]) != dataMagic {
-		return
-	}
-	count := binary.BigEndian.Uint32(msg[8:12])
-	need := 16 + int(count)*4
-	if need > len(msg) {
-		return
-	}
-
-	limit := int(count)
-	maxSamples := len(ch1)
-	if limit > maxSamples {
-		limit = maxSamples
-	}
-	if limit <= 0 {
-		return
-	}
-	const adcToVolts = float32(adcVref) / float32(adcMax)
-	for i := 0; i < limit; i++ {
-		raw := binary.BigEndian.Uint32(msg[16+i*4 : 16+(i+1)*4])
-		adc1 := (raw >> 18) & 0x0FFF
-		adc2 := ((raw & 0xFFFF) >> 2) & 0x0FFF
-		ch1[i] = float32(adc1) * adcToVolts
-		ch2[i] = float32(adc2) * adcToVolts
-	}
-
-	plot := js.Global().Get("plotSamples")
-	if plot.Type() != js.TypeFunction {
-		return
-	}
-
-	arr1 := js.Global().Get("Array").New(limit)
-	arr2 := js.Global().Get("Array").New(limit)
-	for i := 0; i < limit; i++ {
-		arr1.SetIndex(i, float64(ch1[i]))
-		arr2.SetIndex(i, float64(ch2[i]))
-	}
-	plot.Invoke(arr1, arr2)
 }
 
 func getStringConfig(key, fallback string) string {
