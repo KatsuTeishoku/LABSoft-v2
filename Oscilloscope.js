@@ -6,13 +6,39 @@ const acquisitionControls = {
 };
 const acquisitionInfo = document.getElementById("Acquisition_Info");
 const acquisitionSettingsStorageKey = "LABSOFT_ACQUISITION_SETTINGS";
-const devicePixelRatio = window.devicePixelRatio || 1;
+const plotArea = canvas ? canvas.parentElement : null;
 
+let lastSyncedCssWidth = 0;
+let lastSyncedCssHeight = 0;
+let lastSyncedRatio = 0;
+
+// Measure the black display box (the canvas fills plot_area via inset:0) and
+// resize the WebGL + grid backing stores to match, so the trace is never
+// stretched/squished when the layout settles or the panel is resized.
 function syncScopeCanvasSize() {
-  const canvasCssWidth = canvas.clientWidth;
-  const canvasCssHeight = canvas.clientHeight;
-  const pixelWidth = Math.max(1, Math.round(canvasCssWidth * devicePixelRatio));
-  const pixelHeight = Math.max(1, Math.round(canvasCssHeight * devicePixelRatio));
+  const box = plotArea || canvas;
+  const canvasCssWidth = box ? box.clientWidth : canvas.clientWidth;
+  const canvasCssHeight = box ? box.clientHeight : canvas.clientHeight;
+
+  // Layout not ready yet; skip so we don't lock in a 1px backing store.
+  if (canvasCssWidth <= 0 || canvasCssHeight <= 0) {
+    return false;
+  }
+
+  const ratio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.max(1, Math.round(canvasCssWidth * ratio));
+  const pixelHeight = Math.max(1, Math.round(canvasCssHeight * ratio));
+
+  const changed =
+    canvasCssWidth !== lastSyncedCssWidth ||
+    canvasCssHeight !== lastSyncedCssHeight ||
+    ratio !== lastSyncedRatio ||
+    canvas.width !== pixelWidth ||
+    canvas.height !== pixelHeight;
+
+  if (!changed) {
+    return false;
+  }
 
   if (canvas.width !== pixelWidth) {
     canvas.width = pixelWidth;
@@ -26,31 +52,67 @@ function syncScopeCanvasSize() {
   if (gridCanvas.height !== pixelHeight) {
     gridCanvas.height = pixelHeight;
   }
+
+  canvas.style.width = `${canvasCssWidth}px`;
+  canvas.style.height = `${canvasCssHeight}px`;
+  gridCanvas.style.width = `${canvasCssWidth}px`;
+  gridCanvas.style.height = `${canvasCssHeight}px`;
+
+  lastSyncedCssWidth = canvasCssWidth;
+  lastSyncedCssHeight = canvasCssHeight;
+  lastSyncedRatio = ratio;
+  return true;
+}
+
+// Re-sync backing store and everything that depends on it. Returns true when
+// a resize actually happened so callers can avoid redundant work.
+function resizeScopeIfNeeded(forceLineRebuild = false) {
+  const changed = syncScopeCanvasSize();
+  if (changed) {
+    updateWebglViewport();
+    ensurePlotLines(true);
+    updateGrid();
+  } else if (forceLineRebuild) {
+    ensurePlotLines(true);
+  }
+  return changed;
 }
 
 syncScopeCanvasSize();
 
+const MAX_SAMPLE_COUNT = 2000;
+const MAX_SAMPLE_RATE = 200000;
+
 function parseSampleCount(value) {
   const sampleCount = parseInt(value, 10);
-  return Number.isFinite(sampleCount) && sampleCount > 0 ? sampleCount : 2000;
+  if (!Number.isFinite(sampleCount) || sampleCount <= 0) {
+    return 0;
+  }
+  return Math.min(MAX_SAMPLE_COUNT, sampleCount);
 }
 
 function parseSamplingRate(value) {
-  if (!value) {
-    return 200000;
+  if (value === undefined || value === null || value === "") {
+    return MAX_SAMPLE_RATE;
   }
-  const text = value.trim().toLowerCase();
+  const text = String(value).trim().toLowerCase();
   const numeric = parseFloat(text);
-  if (!Number.isFinite(numeric) || numeric <= 0) {
-    return 200000;
+  if (!Number.isFinite(numeric)) {
+    return MAX_SAMPLE_RATE;
   }
+  if (numeric <= 0) {
+    // 0 Hz (or below) explicitly stops streaming.
+    return 0;
+  }
+  let hz;
   if (text.includes("mhz")) {
-    return Math.max(1, Math.round(numeric * 1000000));
+    hz = Math.round(numeric * 1000000);
+  } else if (text.includes("khz")) {
+    hz = Math.round(numeric * 1000);
+  } else {
+    hz = Math.round(numeric);
   }
-  if (text.includes("khz")) {
-    return Math.max(1, Math.round(numeric * 1000));
-  }
-  return Math.max(1, Math.round(numeric));
+  return Math.min(MAX_SAMPLE_RATE, Math.max(0, hz));
 }
 
 function formatSamplingRate(rate) {
@@ -66,6 +128,63 @@ function formatSamplingRate(rate) {
   return `${formatNumber(rate)} Hz`;
 }
 
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return "0 s";
+  }
+  if (seconds >= 1) {
+    return `${formatNumber(seconds)} s`;
+  }
+  if (seconds >= 1e-3) {
+    return `${formatNumber(seconds * 1e3)} ms`;
+  }
+  return `${formatNumber(seconds * 1e6)} us`;
+}
+
+function formatTimePerDiv(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return "0 s/div";
+  }
+  if (seconds >= 1) {
+    return `${formatNumber(seconds)} s/div`;
+  }
+  if (seconds >= 1e-3) {
+    return `${formatNumber(seconds * 1e3)} ms/div`;
+  }
+  return `${formatNumber(seconds * 1e6)} us/div`;
+}
+
+function computeDisplaySampleCount(sampleCount) {
+  // Show ~70% of the acquired buffer regardless of size; the remaining ~30%
+  // stays as headroom the software trigger uses to pan the window
+  // (pre-/post-trigger). This applies for large captures (e.g. 1000-2000)
+  // too, not just small ones.
+  return Math.max(2, Math.floor(sampleCount * 0.7));
+}
+
+function getAcquisitionSampleCount() {
+  const count = window.LABSOFT_SAMPLE_COUNT;
+  return Number.isFinite(count) ? count : 2000;
+}
+
+function getSampleRate() {
+  const rate = window.LABSOFT_SAMPLE_RATE;
+  return Number.isFinite(rate) ? rate : 200000;
+}
+
+function isStreamStopped() {
+  return getSampleRate() <= 0 || getAcquisitionSampleCount() <= 0;
+}
+
+function getMaxDisplaySampleCount() {
+  const acquisitionCount = getAcquisitionSampleCount();
+  const configuredDisplay = window.LABSOFT_DISPLAY_SAMPLES;
+  if (Number.isFinite(configuredDisplay) && configuredDisplay > 0) {
+    return Math.min(configuredDisplay, acquisitionCount);
+  }
+  return computeDisplaySampleCount(acquisitionCount);
+}
+
 function applyAcquisitionSettings() {
   const sampleCount = acquisitionControls.samples ? parseSampleCount(acquisitionControls.samples.value) : 2000;
   const sampleRate = acquisitionControls.rate ? parseSamplingRate(acquisitionControls.rate.value) : 200000;
@@ -73,7 +192,38 @@ function applyAcquisitionSettings() {
   window.LABSOFT_SAMPLE_COUNT = sampleCount;
   window.LABSOFT_SAMPLE_RATE = sampleRate;
   window.LABSOFT_SAMPLE_RATE_LABEL = acquisitionControls.rate ? acquisitionControls.rate.value : "200 kHz";
-  window.LABSOFT_DISPLAY_SAMPLES = Math.min(window.LABSOFT_DISPLAY_SAMPLES || 500, sampleCount);
+  window.LABSOFT_DISPLAY_SAMPLES = computeDisplaySampleCount(sampleCount);
+}
+
+// Push the current Samples / Sampling Rate to the device live (no page reload).
+// Relies on window.LABSOFT_setAcquisition exported by the WASM client; if that
+// isn't available yet it falls back to a page reload so the settings still apply.
+function applyStreamAcquisition() {
+  const rate = getSampleRate();
+  const count = getAcquisitionSampleCount();
+
+  // Rebuild local display resources for the new window/buffer size.
+  ensureFrameBufferCapacity(getMaxDisplaySampleCount() + 1);
+  resetTriggerState();
+  updateTriggerSliderRange();
+  updateGrid();
+  updateTriggerOverlay();
+
+  if (typeof window.LABSOFT_setAcquisition === "function") {
+    try {
+      window.LABSOFT_setAcquisition(rate, count);
+    } catch (err) {
+      // Ignore transient send failures (e.g. socket not open yet).
+    }
+    if (isStreamStopped()) {
+      setTriggerStatus("Stopped (0 Hz)");
+    }
+    return;
+  }
+
+  // WASM export missing (older build): fall back to a reload so behaviour
+  // still matches the selected settings.
+  window.location.reload();
 }
 
 function loadAcquisitionSettings() {
@@ -116,21 +266,28 @@ function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
     return;
   }
-  const sampleCount = window.LABSOFT_SAMPLE_COUNT || 2000;
-  const sampleRate = window.LABSOFT_SAMPLE_RATE || 200000;
+  const sampleCount = getAcquisitionSampleCount();
+  const sampleRate = getSampleRate();
+  const displayCount = getVisibleSampleCount();
+  const maxDisplay = getMaxDisplaySampleCount();
+  const headroom = Math.max(0, sampleCount - maxDisplay);
   const captureSeconds = sampleRate > 0 ? sampleCount / sampleRate : 0;
-  acquisitionInfo.textContent = `${sampleCount} samples @ ${formatSamplingRate(sampleRate)} = ${formatNumber(captureSeconds * 1000)} ms capture`;
+  const windowSeconds = sampleRate > 0 ? (displayCount - 1) / sampleRate : 0;
+  const effectiveTimePerDiv = windowSeconds / horizontalDivisions;
+  acquisitionInfo.textContent =
+    `${sampleCount} acquired @ ${formatSamplingRate(sampleRate)} = ${formatDuration(captureSeconds)}\n` +
+    `Display window: ${displayCount} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})\n` +
+    `Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)\n` +
+    `Sampling rate sets the horizontal zoom (Time/div is derived)`;
 }
 
 applyAcquisitionSettings();
 loadAcquisitionSettings();
 applyAcquisitionSettings();
 
-const acquisitionSampleCount = window.LABSOFT_SAMPLE_COUNT || 2000;
-const displaySampleCount = Math.min(window.LABSOFT_DISPLAY_SAMPLES || 500, acquisitionSampleCount);
-const triggerSearchRunway = Math.max(1, acquisitionSampleCount - displaySampleCount);
-window.LABSOFT_PLOT_POINTS = displaySampleCount;
-window.LABSOFT_DISPLAY_POINTS = displaySampleCount;
+const acquisitionSampleCount = getAcquisitionSampleCount();
+const maxDisplaySampleCount = getMaxDisplaySampleCount();
+window.LABSOFT_DISPLAY_POINTS = maxDisplaySampleCount;
 if (!window.LABSOFT_SAMPLE_COUNT) {
   window.LABSOFT_SAMPLE_COUNT = acquisitionSampleCount;
 }
@@ -138,27 +295,23 @@ const vref = window.LABSOFT_VREF || 5.0;
 const verticalDivisions = 10;
 const dcOffsetVolts = window.LABSOFT_DC_OFFSET || 2.5;
 const horizontalDivisions = 10;
+const adcToVolts = (window.LABSOFT_VREF || 5.0) / 4096.0;
 const wglp = new WebglPlotBundle.WebglPlot(canvas);
 const gridLineColor = "rgba(160, 160, 160, 0.35)";
-
-// --- Setup Channel 1 (Red Sine) ---
-const color1 = new WebglPlotBundle.ColorRGBA(255, 255, 0, 1); // Note: Colors are 0-1, not 0-255
-const line1 = new WebglPlotBundle.WebglLine(color1, displaySampleCount);
-line1.arrangeX();
-wglp.addLine(line1);
-
-// --- Setup Channel 2 (Blue Square) ---
-const color2 = new WebglPlotBundle.ColorRGBA(0, 206, 200, 1);
-const line2 = new WebglPlotBundle.WebglLine(color2, displaySampleCount);
-line2.arrangeX();
-wglp.addLine(line2);
+const color1 = new WebglPlotBundle.ColorRGBA(1, 1, 0, 1);
+const color2 = new WebglPlotBundle.ColorRGBA(0, 0.808, 0.784, 1);
+let line1 = null;
+let line2 = null;
+let plotPointCount = 0;
 
 const ch1Controls = {
+  enable: document.getElementById("Ch1_Enable"),
   scale: document.getElementById("Scaling_Input_1"),
   range: document.getElementById("Range_Input_1"),
   offset: document.getElementById("V_Offset_Input_1")
 };
 const ch2Controls = {
+  enable: document.getElementById("Ch2_Enable"),
   scale: document.getElementById("Scaling_Input_2"),
   range: document.getElementById("Range_Input_2"),
   offset: document.getElementById("V_Offset_Input_2")
@@ -168,11 +321,18 @@ const hOffsetControl = document.getElementById("H_Offset_Value");
 const triggerControls = {
   mode: document.getElementById("Trigger_Mode"),
   source: document.getElementById("Trigger_Source"),
+  type: document.getElementById("Trigger_Type"),
   slope: document.getElementById("Trigger_Condition"),
+  position: document.getElementById("Trigger_Position"),
   level: document.getElementById("Trigger_Level"),
+  hysteresis: document.getElementById("Trigger_Hysteresis"),
+  holdoff: document.getElementById("Trigger_Holdoff"),
+  autoTimeout: document.getElementById("Trigger_Auto_Timeout"),
   slider: document.getElementById("Trigger_Level_Slider"),
   value: document.getElementById("Trigger_Level_Value"),
-  marker: document.getElementById("Trigger_Level_Marker")
+  marker: document.getElementById("Trigger_Level_Marker"),
+  positionMarker: document.getElementById("Trigger_Position_Marker"),
+  status: document.getElementById("Trigger_Status")
 };
 const yLabelsHeader = document.getElementById("y_labels_header");
 const yLabelsLeft = document.getElementById("y_labels_left");
@@ -180,35 +340,143 @@ const yLabelsRight = document.getElementById("y_labels_right");
 const xLabels = document.getElementById("x_labels");
 
 const channelConfig = {
-  ch1: { scale: 1, vPerDiv: 1, offset: 0 },
-  ch2: { scale: 1, vPerDiv: 1, offset: 0 }
+  ch1: { enabled: true, scale: 1, vPerDiv: 1, offset: 0 },
+  ch2: { enabled: true, scale: 1, vPerDiv: 1, offset: 0 }
 };
 
 const triggerConfig = {
   hysteresisVolts: 0.02,
   autoFallbackMs: 40,
-  holdoffSamples: 12
+  holdoffSamples: 12,
+  normalWaitMs: 1500
 };
 
 const triggerState = {
   armed: false,
   lastTriggerIndex: 0,
   autoSearchStartedAt: 0,
-  holdoffRemaining: 0
+  holdoffRemaining: 0,
+  waitingForTrigger: false,
+  hasDisplayedFrame: false,
+  statusText: "Ready"
+};
+
+const TRIGGER_POSITION_FRACTIONS = {
+  Left: 0.1,
+  Center: 0.5,
+  Right: 0.9
 };
 
 let sampleOffset = 0;
+let lastVisibleSampleCount = maxDisplaySampleCount;
+let lastWindowStartIndex = 0;
+let lastTriggerIndexInWindow = 0;
+let lastSubSampleOffset = 0;
+let lastGoodWindowStartIndex = 0;
 let renderedFrameSequence = 0;
 
 const nextFrameBuffer = {
-  ch1: new Float32Array(displaySampleCount),
-  ch2: new Float32Array(displaySampleCount),
+  ch1: new Float32Array(Math.max(2, maxDisplaySampleCount + 1)),
+  ch2: new Float32Array(Math.max(2, maxDisplaySampleCount + 1)),
   length: 0,
+  sourceCount: 0,
+  subSampleOffset: 0,
   sequence: 0,
   ready: false
 };
 
 window.nextFrameBuffer = nextFrameBuffer;
+
+function getPlotPointCount() {
+  const width = canvas && canvas.clientWidth > 0 ? canvas.clientWidth : maxDisplaySampleCount;
+  return Math.max(2, Math.round(width));
+}
+
+function arrangeLineX(line) {
+  const numPoints = line.numPoints;
+  if (numPoints <= 1) {
+    line.setX(0, 0);
+    return;
+  }
+  for (let i = 0; i < numPoints; i++) {
+    line.setX(i, -1 + (2 * i) / (numPoints - 1));
+  }
+}
+
+function updateWebglViewport() {
+  if (wglp && wglp.webgl && canvas) {
+    wglp.webgl.viewport(0, 0, canvas.width, canvas.height);
+  }
+}
+
+function ensurePlotLines(forceRebuild = false) {
+  const targetCount = getPlotPointCount();
+  if (!forceRebuild && line1 && line2 && plotPointCount === targetCount) {
+    return targetCount;
+  }
+  wglp.removeDataLines();
+  line1 = new WebglPlotBundle.WebglLine(color1, targetCount);
+  line2 = new WebglPlotBundle.WebglLine(color2, targetCount);
+  arrangeLineX(line1);
+  arrangeLineX(line2);
+  line1.visible = channelConfig.ch1.enabled;
+  line2.visible = channelConfig.ch2.enabled;
+  wglp.addLine(line1);
+  wglp.addLine(line2);
+  plotPointCount = targetCount;
+  window.LABSOFT_PLOT_POINTS = targetCount;
+  return targetCount;
+}
+
+function getTriggerPositionFraction() {
+  const key = triggerControls.position ? triggerControls.position.value : "Center";
+  return TRIGGER_POSITION_FRACTIONS[key] != null ? TRIGGER_POSITION_FRACTIONS[key] : 0.5;
+}
+
+function getSelectedTimeSpanSeconds() {
+  const timeInfo = parseTimePerDiv(timePerDivControl ? timePerDivControl.value : "5 ms/div");
+  return Math.max(0, timeInfo.seconds * horizontalDivisions);
+}
+
+function getVisibleSampleCount() {
+  // The visible window is always the full ~70% display buffer. The sampling
+  // rate (not Time/div) determines how much *time* that window spans, so the
+  // rate acts as the real horizontal zoom: higher rate -> shorter captured
+  // span shown -> zoomed in; lower rate -> longer span -> zoomed out.
+  const acquisitionCount = getAcquisitionSampleCount();
+  const maxDisplay = getMaxDisplaySampleCount();
+  return Math.max(2, Math.min(maxDisplay, acquisitionCount));
+}
+
+function getHorizontalOffsetSamples() {
+  const offsetSeconds = parseTimeValue(hOffsetControl ? hOffsetControl.value : "0 s");
+  const sampleRate = getSampleRate();
+  if (!(sampleRate > 0) || !Number.isFinite(offsetSeconds)) {
+    return 0;
+  }
+  return Math.round(offsetSeconds * sampleRate);
+}
+
+function syncTriggerTuningFromUi() {
+  if (triggerControls.hysteresis) {
+    triggerConfig.hysteresisVolts = Math.max(0, parseVolts(triggerControls.hysteresis.value));
+  }
+  if (triggerControls.holdoff) {
+    const holdoff = parseInt(triggerControls.holdoff.value, 10);
+    triggerConfig.holdoffSamples = Number.isFinite(holdoff) && holdoff >= 0 ? holdoff : 12;
+  }
+  if (triggerControls.autoTimeout) {
+    const timeout = parseInt(triggerControls.autoTimeout.value, 10);
+    triggerConfig.autoFallbackMs = Number.isFinite(timeout) && timeout > 0 ? timeout : 40;
+  }
+}
+
+function setTriggerStatus(text) {
+  triggerState.statusText = text;
+  if (triggerControls.status) {
+    triggerControls.status.textContent = `Trigger: ${text}`;
+  }
+}
 
 function getVisibleVoltageSpan(cfg) {
   const voltsPerDiv = cfg && Number.isFinite(cfg.vPerDiv) && cfg.vPerDiv > 0 ? cfg.vPerDiv : 1;
@@ -245,8 +513,142 @@ function updateTriggerSliderRange() {
   }
 }
 
+function unpackSampleVolts(frameView, index, useCh2) {
+  const raw = frameView.getUint32(16 + index * 4, false);
+  if (useCh2) {
+    return (((raw & 0xFFFF) >> 2) & 0x0FFF) * adcToVolts;
+  }
+  return ((raw >> 18) & 0x0FFF) * adcToVolts;
+}
+
+function detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed) {
+  const checkRising = slope === "Rising" || slope === "Either";
+  const checkFalling = slope === "Falling" || slope === "Either";
+
+  if (checkRising) {
+    if (!armed.rising) {
+      if (sample <= lowerBand) {
+        armed.rising = true;
+      }
+    } else if (previousSample < thresholdVolts && sample >= thresholdVolts) {
+      return {
+        found: true,
+        indexHint: "rising",
+        threshold: thresholdVolts
+      };
+    }
+  }
+
+  if (checkFalling) {
+    if (!armed.falling) {
+      if (sample >= upperBand) {
+        armed.falling = true;
+      }
+    } else if (previousSample > thresholdVolts && sample <= thresholdVolts) {
+      return {
+        found: true,
+        indexHint: "falling",
+        threshold: thresholdVolts
+      };
+    }
+  }
+
+  return { found: false };
+}
+
+function resolveTriggerFallback(mode, count) {
+  if (triggerState.holdoffRemaining > 0) {
+    triggerState.holdoffRemaining = Math.max(0, triggerState.holdoffRemaining - count);
+    return { found: false, holdPrevious: true };
+  }
+
+  if (mode === "Normal") {
+    const now = (window.performance && typeof window.performance.now === "function") ? window.performance.now() : Date.now();
+    if (!triggerState.autoSearchStartedAt) {
+      triggerState.autoSearchStartedAt = now;
+    }
+    // Keep last frame while waiting; if nothing has ever been shown, release after timeout.
+    if (!triggerState.hasDisplayedFrame && now - triggerState.autoSearchStartedAt >= triggerConfig.normalWaitMs) {
+      triggerState.autoSearchStartedAt = 0;
+      return { found: false, fallbackIndex: 0 };
+    }
+    return { found: false, holdPrevious: true };
+  }
+
+  if (mode === "Auto") {
+    const now = (window.performance && typeof window.performance.now === "function") ? window.performance.now() : Date.now();
+    if (!triggerState.autoSearchStartedAt) {
+      triggerState.autoSearchStartedAt = now;
+      return { found: false, holdPrevious: true };
+    }
+    if (now - triggerState.autoSearchStartedAt >= triggerConfig.autoFallbackMs) {
+      triggerState.autoSearchStartedAt = 0;
+      return { found: false, fallbackIndex: 0 };
+    }
+    return { found: false, holdPrevious: true };
+  }
+
+  return { found: false, fallbackIndex: 0 };
+}
+
+// Scans a full acquisition for a stable, phase-locked edge trigger.
+// Arming is primed from the start of the buffer (so hysteresis history is
+// correct), but a crossing is only ACCEPTED when its index falls inside
+// [acceptStart, acceptEnd]. That guarantees there are always exactly the
+// requested number of pre-trigger samples, so the window never has to be
+// clamped/shifted -> the trace stays put frame to frame.
+function findTriggerIndexFromPacket(frameView, sourceLength, acceptStart, acceptEnd, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig) {
+  const triggerType = triggerControls.type ? triggerControls.type.value : "Edge";
+  if (triggerType !== "Edge") {
+    setTriggerStatus(`${triggerType} not supported`);
+    return { found: false, fallbackIndex: acceptStart };
+  }
+
+  const lowerBand = thresholdVolts - hysteresisVolts;
+  const upperBand = thresholdVolts + hysteresisVolts;
+  const useCh2 = sourceConfig === channelConfig.ch2;
+  // Fresh arming per acquisition avoids carrying stale state between frames.
+  const armed = { rising: false, falling: false };
+
+  const scanEnd = Math.min(sourceLength, acceptEnd + 1);
+  let previousSample = toDisplayedVolts(unpackSampleVolts(frameView, 0, useCh2), sourceConfig);
+
+  for (let i = 1; i < scanEnd; i++) {
+    const sample = toDisplayedVolts(unpackSampleVolts(frameView, i, useCh2), sourceConfig);
+
+    const crossing = detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed);
+    if (crossing.found) {
+      if (i >= acceptStart) {
+        triggerState.armed = false;
+        triggerState.autoSearchStartedAt = 0;
+        triggerState.holdoffRemaining = triggerConfig.holdoffSamples;
+        return {
+          found: true,
+          index: interpolateTriggerIndex(previousSample, sample, crossing.threshold, i - 1, i)
+        };
+      }
+      // Crossing happened too early (not enough pre-trigger room). Disarm that
+      // direction so we lock onto the next equivalent edge instead.
+      if (crossing.indexHint === "rising") {
+        armed.rising = false;
+      } else if (crossing.indexHint === "falling") {
+        armed.falling = false;
+      }
+    }
+
+    previousSample = sample;
+  }
+
+  return resolveTriggerFallback(mode, sourceLength);
+}
+
 function ingestWebSocketFrame(arrayBuffer) {
   if (!arrayBuffer) {
+    return;
+  }
+  // Sampling rate 0 (or 0 samples) means "stopped": freeze on the last frame
+  // and ignore any straggler packets that arrive before the device halts.
+  if (isStreamStopped()) {
     return;
   }
 
@@ -259,42 +661,100 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
 
   const packetCount = frameView.getUint32(8, false);
-  const sourceLength = Math.min(packetCount, acquisitionSampleCount);
-  const searchCount = Math.min(sourceLength, triggerSearchRunway);
-  const renderCount = Math.min(sourceLength, displaySampleCount);
-  if (searchCount <= 0 || renderCount <= 0) {
+  const configuredAcquisitionCount = getAcquisitionSampleCount();
+  const renderCount = Math.min(packetCount, configuredAcquisitionCount, getVisibleSampleCount());
+  const sourceLength = Math.min(packetCount, configuredAcquisitionCount);
+  const maxStartIndex = Math.max(0, sourceLength - renderCount);
+  if (renderCount <= 0 || sourceLength <= 0) {
     return;
   }
+
+  ensureFrameBufferCapacity(renderCount + 1);
 
   const mode = triggerControls.mode ? triggerControls.mode.value : "None";
   const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
   const slope = triggerControls.slope ? triggerControls.slope.value : "Rising";
   const triggerLevel = getTriggerLevelVolts();
   const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+  const triggerFraction = getTriggerPositionFraction();
+  const hOffsetSamples = getHorizontalOffsetSamples();
 
-  let triggerIndex = 0;
+  // How many samples must sit before/after the trigger so it lands exactly at
+  // the requested horizontal position (Post/Mid/Pre-Trigger).
+  const preTriggerSamples = Math.round(triggerFraction * Math.max(0, renderCount - 1));
+  const postTriggerSamples = Math.max(0, renderCount - 1 - preTriggerSamples);
+  // Valid trigger indices keep the whole window inside the acquired buffer.
+  const acceptStart = Math.min(preTriggerSamples, maxStartIndex + preTriggerSamples);
+  const acceptEnd = Math.max(acceptStart, sourceLength - 1 - postTriggerSamples);
+
+  // startIndexFloat is the (possibly fractional) first sample of the window.
+  let startIndexFloat = maxStartIndex > 0 ? Math.min(preTriggerSamples, maxStartIndex) : 0;
+  let triggerIndex = preTriggerSamples;
+  let triggered = false;
+
   if (mode === "None") {
     triggerState.lastTriggerIndex = 0;
+    triggerState.waitingForTrigger = false;
+    startIndexFloat = 0;
+    setTriggerStatus("Off");
   } else {
-    const triggerResult = findTriggerIndexFromPacket(frameView, searchCount, mode, slope, triggerLevel, triggerConfig.hysteresisVolts, sourceConfig);
+    const triggerResult = findTriggerIndexFromPacket(
+      frameView,
+      sourceLength,
+      acceptStart,
+      acceptEnd,
+      mode,
+      slope,
+      triggerLevel,
+      triggerConfig.hysteresisVolts,
+      sourceConfig
+    );
     if (triggerResult.found) {
       triggerIndex = triggerResult.index;
+      startIndexFloat = triggerIndex - preTriggerSamples;
       triggerState.lastTriggerIndex = triggerIndex;
+      triggerState.waitingForTrigger = false;
+      triggered = true;
+      setTriggerStatus("Triggered");
     } else if (triggerResult.holdPrevious) {
+      // Keep the last stable frame on screen instead of redrawing an
+      // untriggered (jumpy) one.
+      triggerState.waitingForTrigger = true;
+      setTriggerStatus(mode === "Normal" ? "Waiting (Normal)" : "Waiting (Auto)");
+      updateTriggerOverlay();
       return;
     } else {
-      triggerIndex = triggerResult.fallbackIndex;
+      // Auto free-run / forced release: reuse the last good window so the
+      // untriggered display doesn't snap back to the start of the buffer.
+      startIndexFloat = Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
+      triggerIndex = startIndexFloat + preTriggerSamples;
       triggerState.lastTriggerIndex = triggerIndex;
+      triggerState.waitingForTrigger = mode !== "None";
+      setTriggerStatus(mode === "Normal" ? "No trigger (show)" : "Auto roll");
     }
   }
 
-  const offset = ((sampleOffset % renderCount) + renderCount) % renderCount;
-  const maxStartIndex = Math.max(0, searchCount - renderCount);
-  const startIndex = Math.min(Math.max(0, triggerIndex + offset), maxStartIndex);
+  // Apply horizontal offset, then clamp so the copy stays in-bounds.
+  startIndexFloat = startIndexFloat + hOffsetSamples;
+  startIndexFloat = Math.min(Math.max(0, startIndexFloat), maxStartIndex);
+  const startIndex = Math.floor(startIndexFloat);
+  // Sub-sample remainder is applied as a fractional horizontal shift at render
+  // time, which is what makes a triggered trace look rock-steady.
+  const subSampleOffset = startIndexFloat - startIndex;
 
+  lastVisibleSampleCount = renderCount;
+  lastWindowStartIndex = startIndexFloat;
+  lastTriggerIndexInWindow = triggerIndex - startIndexFloat;
+  lastSubSampleOffset = subSampleOffset;
+  sampleOffset = hOffsetSamples;
+  if (triggered) {
+    lastGoodWindowStartIndex = Math.min(Math.max(0, triggerIndex - preTriggerSamples), maxStartIndex);
+  }
+
+  // Copy one extra sample so the fractional shift has data to interpolate into.
+  const copyCount = Math.min(renderCount + 1, sourceLength - startIndex);
   const baseOffset = 16 + startIndex * 4;
-  const adcToVolts = 5.0 / 4096.0;
-  for (let i = 0; i < renderCount; i++) {
+  for (let i = 0; i < copyCount; i++) {
     const raw = frameView.getUint32(baseOffset + i * 4, false);
     const adc1 = (raw >> 18) & 0x0FFF;
     const adc2 = ((raw & 0xFFFF) >> 2) & 0x0FFF;
@@ -303,18 +763,64 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
 
   nextFrameBuffer.length = renderCount;
+  nextFrameBuffer.sourceCount = copyCount;
+  nextFrameBuffer.subSampleOffset = subSampleOffset;
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
+  triggerState.hasDisplayedFrame = true;
+  updateTriggerOverlay();
+  updateAxisLabels();
+  updateAcquisitionInfo();
 }
 
 window.ingestWebSocketFrame = ingestWebSocketFrame;
 
-function renderFrameBuffer(frame) {
-  const count = Math.min(frame.length, displaySampleCount, frame.ch1.length, frame.ch2.length);
-  for (let i = 0; i < count; i++) {
-    line1.setY(i, voltsToY(frame.ch1[i], channelConfig.ch1));
-    line2.setY(i, voltsToY(frame.ch2[i], channelConfig.ch2));
+function ensureFrameBufferCapacity(count) {
+  if (nextFrameBuffer.ch1.length < count) {
+    nextFrameBuffer.ch1 = new Float32Array(count);
+    nextFrameBuffer.ch2 = new Float32Array(count);
   }
+}
+
+function resampleWindow(source, windowSampleCount, startOffset, availableCount, targetCount) {
+  const output = new Float32Array(targetCount);
+  if (windowSampleCount <= 0 || targetCount <= 0 || availableCount <= 0) {
+    return output;
+  }
+  const maxSourceIndex = availableCount - 1;
+  const spanIntervals = Math.max(1, windowSampleCount - 1);
+  const maxTargetIndex = Math.max(1, targetCount - 1);
+  for (let i = 0; i < targetCount; i++) {
+    let position = startOffset + (i / maxTargetIndex) * spanIntervals;
+    if (position < 0) {
+      position = 0;
+    } else if (position > maxSourceIndex) {
+      position = maxSourceIndex;
+    }
+    const lowerIndex = Math.floor(position);
+    const upperIndex = Math.min(maxSourceIndex, lowerIndex + 1);
+    const fraction = position - lowerIndex;
+    output[i] = source[lowerIndex] + (source[upperIndex] - source[lowerIndex]) * fraction;
+  }
+  return output;
+}
+
+function renderFrameBuffer(frame) {
+  const windowSampleCount = Math.max(1, frame.length);
+  const availableCount = Math.min(frame.sourceCount || frame.length, frame.ch1.length, frame.ch2.length);
+  if (availableCount <= 0) {
+    return;
+  }
+  ensurePlotLines();
+  const subOffset = Number.isFinite(frame.subSampleOffset) ? frame.subSampleOffset : 0;
+  const resampledCh1 = resampleWindow(frame.ch1, windowSampleCount, subOffset, availableCount, plotPointCount);
+  const resampledCh2 = resampleWindow(frame.ch2, windowSampleCount, subOffset, availableCount, plotPointCount);
+  for (let i = 0; i < plotPointCount; i++) {
+    line1.setY(i, channelConfig.ch1.enabled ? voltsToY(resampledCh1[i], channelConfig.ch1) : 0);
+    line2.setY(i, channelConfig.ch2.enabled ? voltsToY(resampledCh2[i], channelConfig.ch2) : 0);
+  }
+  line1.visible = channelConfig.ch1.enabled;
+  line2.visible = channelConfig.ch2.enabled;
 }
 
 function getTriggerLevelVolts() {
@@ -355,133 +861,10 @@ function resetTriggerState() {
   triggerState.armed = false;
   triggerState.autoSearchStartedAt = 0;
   triggerState.holdoffRemaining = 0;
-}
-
-function findTriggerIndex(samples, count, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig) {
-  const rising = slope !== "Falling";
-  const lowerBand = thresholdVolts - hysteresisVolts;
-  const upperBand = thresholdVolts + hysteresisVolts;
-  let armed = triggerState.armed;
-
-  for (let i = 0; i < count; i++) {
-    const sample = toDisplayedVolts(samples[i], sourceConfig);
-    const previousSample = i > 0 ? toDisplayedVolts(samples[i - 1], sourceConfig) : sample;
-
-    if (rising) {
-      if (!armed) {
-        if (sample <= lowerBand) {
-          armed = true;
-        }
-      } else if (previousSample < thresholdVolts && sample >= thresholdVolts) {
-        triggerState.armed = false;
-        triggerState.autoSearchStartedAt = 0;
-        triggerState.holdoffRemaining = triggerConfig.holdoffSamples;
-        return { found: true, index: interpolateTriggerIndex(previousSample, sample, thresholdVolts, i - 1, i) };
-      }
-    } else {
-      if (!armed) {
-        if (sample >= upperBand) {
-          armed = true;
-        }
-      } else if (previousSample > thresholdVolts && sample <= thresholdVolts) {
-        triggerState.armed = false;
-        triggerState.autoSearchStartedAt = 0;
-        triggerState.holdoffRemaining = triggerConfig.holdoffSamples;
-        return { found: true, index: interpolateTriggerIndex(previousSample, sample, thresholdVolts, i - 1, i) };
-      }
-    }
-  }
-
-  triggerState.armed = armed;
-
-  if (triggerState.holdoffRemaining > 0) {
-    triggerState.holdoffRemaining = Math.max(0, triggerState.holdoffRemaining - count);
-    return { found: false, holdPrevious: true };
-  }
-
-  if (mode === "Normal") {
-    return { found: false, holdPrevious: true };
-  }
-
-  if (mode === "Auto") {
-    const now = (window.performance && typeof window.performance.now === "function") ? window.performance.now() : Date.now();
-    if (!triggerState.autoSearchStartedAt) {
-      triggerState.autoSearchStartedAt = now;
-      return { found: false, holdPrevious: true };
-    }
-    if (now - triggerState.autoSearchStartedAt >= triggerConfig.autoFallbackMs) {
-      triggerState.autoSearchStartedAt = 0;
-      return { found: false, fallbackIndex: 0 };
-    }
-    return { found: false, holdPrevious: true };
-  }
-
-  return { found: false, fallbackIndex: 0 };
-}
-
-function findTriggerIndexFromPacket(frameView, count, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig) {
-  const rising = slope !== "Falling";
-  const lowerBand = thresholdVolts - hysteresisVolts;
-  const upperBand = thresholdVolts + hysteresisVolts;
-  let armed = triggerState.armed;
-
-  for (let i = 0; i < count; i++) {
-    const raw = frameView.getUint32(16 + i * 4, false);
-    const adc1 = (raw >> 18) & 0x0FFF;
-    const adc2 = ((raw & 0xFFFF) >> 2) & 0x0FFF;
-    const sample = toDisplayedVolts(sourceConfig === channelConfig.ch2 ? adc2 * (5.0 / 4096.0) : adc1 * (5.0 / 4096.0), sourceConfig);
-    const previousSample = i > 0 ? toDisplayedVolts(sourceConfig === channelConfig.ch2 ? (((frameView.getUint32(16 + (i - 1) * 4, false) & 0xFFFF) >> 2) & 0x0FFF) * (5.0 / 4096.0) : (((frameView.getUint32(16 + (i - 1) * 4, false) >> 18) & 0x0FFF) * (5.0 / 4096.0)), sourceConfig) : sample;
-
-    if (rising) {
-      if (!armed) {
-        if (sample <= lowerBand) {
-          armed = true;
-        }
-      } else if (previousSample < upperBand && sample >= upperBand) {
-        triggerState.armed = false;
-        triggerState.autoSearchStartedAt = 0;
-        triggerState.holdoffRemaining = triggerConfig.holdoffSamples;
-        return { found: true, index: interpolateTriggerIndex(previousSample, sample, upperBand, i - 1, i) };
-      }
-    } else {
-      if (!armed) {
-        if (sample >= upperBand) {
-          armed = true;
-        }
-      } else if (previousSample > lowerBand && sample <= lowerBand) {
-        triggerState.armed = false;
-        triggerState.autoSearchStartedAt = 0;
-        triggerState.holdoffRemaining = triggerConfig.holdoffSamples;
-        return { found: true, index: interpolateTriggerIndex(previousSample, sample, lowerBand, i - 1, i) };
-      }
-    }
-  }
-
-  triggerState.armed = armed;
-
-  if (triggerState.holdoffRemaining > 0) {
-    triggerState.holdoffRemaining = Math.max(0, triggerState.holdoffRemaining - count);
-    return { found: false, holdPrevious: true };
-  }
-
-  if (mode === "Normal") {
-    return { found: false, holdPrevious: true };
-  }
-
-  if (mode === "Auto") {
-    const now = (window.performance && typeof window.performance.now === "function") ? window.performance.now() : Date.now();
-    if (!triggerState.autoSearchStartedAt) {
-      triggerState.autoSearchStartedAt = now;
-      return { found: false, holdPrevious: true };
-    }
-    if (now - triggerState.autoSearchStartedAt >= triggerConfig.autoFallbackMs) {
-      triggerState.autoSearchStartedAt = 0;
-      return { found: false, fallbackIndex: 0 };
-    }
-    return { found: false, holdPrevious: true };
-  }
-
-  return { found: false, fallbackIndex: 0 };
+  triggerState.waitingForTrigger = false;
+  // Drop the held window so a settings change (e.g. new trigger position)
+  // re-anchors cleanly instead of snapping from a stale position.
+  lastGoodWindowStartIndex = 0;
 }
 
 function interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, previousIndex, currentIndex) {
@@ -493,8 +876,10 @@ function interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, 
   if (!Number.isFinite(ratio)) {
     return currentIndex;
   }
+  // Keep the fractional crossing point so the display can be phase-locked to
+  // sub-sample precision (rounding here is what makes triggering look jittery).
   const interpolated = previousIndex + ratio;
-  return Math.max(previousIndex, Math.min(currentIndex, Math.round(interpolated)));
+  return Math.max(previousIndex, Math.min(currentIndex, interpolated));
 }
 
 function toDisplayedVolts(sampleVolts, cfg) {
@@ -505,6 +890,7 @@ function toDisplayedVolts(sampleVolts, cfg) {
 
 function updateTriggerOverlay() {
   const marker = triggerControls.marker;
+  const positionMarker = triggerControls.positionMarker;
   const valueLabel = triggerControls.value;
   const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
   const triggerLevel = getTriggerLevelVolts();
@@ -512,9 +898,21 @@ function updateTriggerOverlay() {
   const visibleSpan = getVisibleVoltageSpan(sourceConfig);
   const normalized = visibleSpan > 0 ? triggerLevel / visibleSpan : 0;
   const percentTop = ((1 - normalized) / 2) * 100;
+  const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+  const fraction = getTriggerPositionFraction();
 
   if (marker) {
     marker.style.top = `${Math.max(0, Math.min(100, percentTop))}%`;
+    marker.style.display = mode === "None" ? "none" : "block";
+  }
+  if (positionMarker) {
+    const leftPercent = fraction * 100;
+    positionMarker.style.left = `${Math.max(0, Math.min(100, leftPercent))}%`;
+    if (mode === "None") {
+      positionMarker.classList.remove("visible");
+    } else {
+      positionMarker.classList.add("visible");
+    }
   }
   if (valueLabel) {
     valueLabel.textContent = `${formatNumber(triggerLevel)} V`;
@@ -639,9 +1037,21 @@ function formatNumber(value) {
   return value.toFixed(3).replace(/\.?0+$/, "");
 }
 
+function chooseTimeUnit(spanSeconds) {
+  if (spanSeconds >= 1) {
+    return { unit: "s", unitScale: 1 };
+  }
+  if (spanSeconds >= 1e-3) {
+    return { unit: "ms", unitScale: 1e-3 };
+  }
+  return { unit: "us", unitScale: 1e-6 };
+}
+
 function updateGrid() {
   updateGridLines();
   updateAxisLabels();
+  updateTriggerOverlay();
+  updateAcquisitionInfo();
 }
 
 function updateGridLines() {
@@ -704,11 +1114,11 @@ function updateAxisLabels() {
   if (yLabelsHeader) {
     yLabelsHeader.innerHTML = "";
     const ch1 = document.createElement("span");
-    ch1.textContent = "CH1";
-    ch1.style.color = "#ffff00";
+    ch1.textContent = channelConfig.ch1.enabled ? "CH1" : "CH1 off";
+    ch1.style.color = channelConfig.ch1.enabled ? "#ffff00" : "#777";
     const ch2 = document.createElement("span");
-    ch2.textContent = "CH2";
-    ch2.style.color = "#00cec8";
+    ch2.textContent = channelConfig.ch2.enabled ? "CH2" : "CH2 off";
+    ch2.style.color = channelConfig.ch2.enabled ? "#00cec8" : "#777";
     yLabelsHeader.appendChild(ch1);
     yLabelsHeader.appendChild(ch2);
   }
@@ -732,6 +1142,7 @@ function updateAxisLabels() {
       labelLeft.style.left = "0";
       labelLeft.style.top = top;
       labelLeft.style.transform = "translateY(-50%)";
+      labelLeft.style.opacity = channelConfig.ch1.enabled ? "1" : "0.35";
       yLabelsLeft.appendChild(labelLeft);
     }
 
@@ -742,47 +1153,83 @@ function updateAxisLabels() {
       labelRight.style.right = "0";
       labelRight.style.top = top;
       labelRight.style.transform = "translateY(-50%)";
+      labelRight.style.opacity = channelConfig.ch2.enabled ? "1" : "0.35";
       yLabelsRight.appendChild(labelRight);
     }
   }
 
   if (xLabels) {
     xLabels.innerHTML = "";
-    const timeInfo = parseTimePerDiv(timePerDivControl ? timePerDivControl.value : "1 s/div");
-    const offsetSeconds = parseTimeValue(hOffsetControl ? hOffsetControl.value : "0 s");
+    const sampleRate = getSampleRate();
+    const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+    const actualSpanSeconds = sampleRate > 0 ? (visibleSamples - 1) / sampleRate : 0;
+    const unitInfo = chooseTimeUnit(actualSpanSeconds || 1e-6);
+
+    // Time/div is now derived from the rate-driven window; keep the field
+    // showing the effective value (unless the user is actively editing it).
+    if (timePerDivControl && document.activeElement !== timePerDivControl) {
+      const effectiveTimePerDiv = formatTimePerDiv(actualSpanSeconds / horizontalDivisions);
+      if (timePerDivControl.value !== effectiveTimePerDiv) {
+        timePerDivControl.value = effectiveTimePerDiv;
+      }
+    }
+    const triggerFraction = getTriggerPositionFraction();
     const centerIndex = horizontalDivisions / 2;
-    const totalSpanSeconds = timeInfo.seconds * horizontalDivisions;
-    const plotWidth = Math.max(1, canvas.width || canvas.clientWidth || displaySampleCount);
-    const estimatedLabelChars = Math.max(5, `${formatNumber(totalSpanSeconds / timeInfo.unitScale)} ${timeInfo.unit}`.length);
+    const plotWidth = Math.max(1, canvas.clientWidth || plotPointCount || visibleSamples);
+    const estimatedLabelChars = Math.max(5, `${formatNumber(actualSpanSeconds / unitInfo.unitScale)} ${unitInfo.unit}`.length);
     const estimatedLabelWidth = Math.max(42, estimatedLabelChars * 7);
     const divisionSpacing = plotWidth / horizontalDivisions;
     const labelStep = Math.max(1, Math.ceil(estimatedLabelWidth / Math.max(1, divisionSpacing)));
-    if (totalSpanSeconds > 0) {
-      sampleOffset = Math.round((offsetSeconds / totalSpanSeconds) * (plotWidth - 1));
-    } else {
-      sampleOffset = 0;
-    }
+    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+    const triggerSampleIndex = Number.isFinite(triggerState.lastTriggerIndex) ? triggerState.lastTriggerIndex : 0;
+    const windowStart = Number.isFinite(lastWindowStartIndex) ? lastWindowStartIndex : 0;
+
     for (let i = 0; i <= horizontalDivisions; i++) {
       const shouldShowLabel = i === centerIndex || i === 0 || i === horizontalDivisions || i % labelStep === 0;
       if (!shouldShowLabel) {
         continue;
       }
-      const timeValueSeconds = (i - centerIndex) * timeInfo.seconds + offsetSeconds;
-      const timeValue = timeValueSeconds / timeInfo.unitScale;
+      // Time relative to the trigger sample (0 at the actual trigger edge).
+      const fractionAcrossScreen = i / horizontalDivisions;
+      const sampleAtScreen = windowStart + fractionAcrossScreen * (visibleSamples - 1);
+      const samplesFromTrigger = sampleAtScreen - triggerSampleIndex;
+      const timeValueSeconds = sampleRate > 0 ? samplesFromTrigger / sampleRate : 0;
+      const timeValue = timeValueSeconds / unitInfo.unitScale;
       const label = document.createElement("div");
-      label.textContent = `${formatNumber(timeValue)} ${timeInfo.unit}`;
+      label.textContent = `${formatNumber(timeValue)} ${unitInfo.unit}`;
       label.style.position = "absolute";
       label.style.bottom = "0";
-      label.style.left = `${(i / horizontalDivisions) * 100}%`;
+      label.style.left = `${fractionAcrossScreen * 100}%`;
       label.style.transform = "translateX(-50%)";
+      if (mode !== "None" && Math.abs(fractionAcrossScreen - triggerFraction) < 0.001) {
+        label.style.color = "#ffcc7a";
+      }
       xLabels.appendChild(label);
     }
   }
 }
 
+function setChannelEnabled(channelKey, enabled) {
+  const cfg = channelConfig[channelKey];
+  const controls = channelKey === "ch1" ? ch1Controls : ch2Controls;
+  cfg.enabled = !!enabled;
+  if (controls.enable) {
+    controls.enable.classList.toggle("active", cfg.enabled);
+    controls.enable.setAttribute("aria-pressed", cfg.enabled ? "true" : "false");
+  }
+  if (line1 && channelKey === "ch1") {
+    line1.visible = cfg.enabled;
+  }
+  if (line2 && channelKey === "ch2") {
+    line2.visible = cfg.enabled;
+  }
+  updateAxisLabels();
+}
+
 function refreshConfig() {
   updateChannelConfig(channelConfig.ch1, ch1Controls, 1);
   updateChannelConfig(channelConfig.ch2, ch2Controls, 1);
+  syncTriggerTuningFromUi();
   resetTriggerState();
   updateTriggerSliderRange();
   updateGrid();
@@ -795,30 +1242,246 @@ if (ch1Controls.offset) ch1Controls.offset.addEventListener("change", refreshCon
 if (ch2Controls.scale) ch2Controls.scale.addEventListener("change", refreshConfig);
 if (ch2Controls.range) ch2Controls.range.addEventListener("change", refreshConfig);
 if (ch2Controls.offset) ch2Controls.offset.addEventListener("change", refreshConfig);
-if (timePerDivControl) timePerDivControl.addEventListener("change", updateGrid);
-if (hOffsetControl) hOffsetControl.addEventListener("change", updateGrid);
-if (acquisitionControls.samples) {
-  acquisitionControls.samples.addEventListener("change", function () {
-    applyAcquisitionSettings();
-    updateAcquisitionInfo();
-    saveAcquisitionSettings();
-    window.location.reload();
+if (ch1Controls.enable) {
+  ch1Controls.enable.addEventListener("click", function () {
+    setChannelEnabled("ch1", !channelConfig.ch1.enabled);
   });
 }
-if (acquisitionControls.rate) {
-  acquisitionControls.rate.addEventListener("change", function () {
-    applyAcquisitionSettings();
-    updateAcquisitionInfo();
-    saveAcquisitionSettings();
-    window.location.reload();
+if (ch2Controls.enable) {
+  ch2Controls.enable.addEventListener("click", function () {
+    setChannelEnabled("ch2", !channelConfig.ch2.enabled);
   });
 }
-if (triggerControls.mode) triggerControls.mode.addEventListener("change", resetTriggerState);
-if (triggerControls.source) triggerControls.source.addEventListener("change", function () {
-  updateTriggerSliderRange();
-  updateTriggerOverlay();
+function scopeFieldToNumber(kind, value) {
+  if (value === undefined || value === null || value === "") {
+    return NaN;
+  }
+  if (kind === "samples") {
+    const n = parseInt(String(value).replace(/[^0-9-]/g, ""), 10);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  if (kind === "rate") {
+    return parseSamplingRate(value);
+  }
+  if (kind === "time-per-div") {
+    return parseTimePerDiv(value).seconds;
+  }
+  if (kind === "time-signed") {
+    return parseTimeValue(value);
+  }
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+// Turns a <input class="scope_field"> into a typeable + scrollable stepper.
+// Typing accepts any parseable value; scrolling (only while focused) steps
+// either through the canonical values in data-step-values, or (when
+// data-step is present) by a fixed linear increment between data-step-min
+// and data-step-max.
+function setupScopeField(input, onCommit, fieldOptions) {
+  if (!input) {
+    return;
+  }
+  const kind = input.dataset.fieldKind || "";
+  const steps = (input.dataset.stepValues || "")
+    .split(",")
+    .map((label) => label.trim())
+    .filter(Boolean)
+    .map((label) => ({ label, num: scopeFieldToNumber(kind, label) }))
+    .filter((entry) => Number.isFinite(entry.num))
+    .sort((a, b) => a.num - b.num);
+
+  // Optional linear stepping (e.g. Samples: 0..2000 step 10).
+  const linearStep = parseFloat(input.dataset.step);
+  const hasLinear = Number.isFinite(linearStep) && linearStep > 0;
+  const linearMin = Number.isFinite(parseFloat(input.dataset.stepMin)) ? parseFloat(input.dataset.stepMin) : -Infinity;
+  const linearMax = Number.isFinite(parseFloat(input.dataset.stepMax)) ? parseFloat(input.dataset.stepMax) : Infinity;
+
+  // Optional clamp for typed values (e.g. Sampling Rate: 0..200000 Hz).
+  const clampMin = Number.isFinite(parseFloat(input.dataset.min)) ? parseFloat(input.dataset.min) : -Infinity;
+  const clampMax = Number.isFinite(parseFloat(input.dataset.max)) ? parseFloat(input.dataset.max) : Infinity;
+
+  const isAcquisitionField = !!(fieldOptions && fieldOptions.acquisitionField);
+  let commitTimer = null;
+
+  function formatLinear(num) {
+    if (kind === "samples") {
+      return String(Math.round(num));
+    }
+    return String(num);
+  }
+
+  function markValidity() {
+    const num = scopeFieldToNumber(kind, input.value);
+    input.classList.toggle("invalid", !Number.isFinite(num));
+    return num;
+  }
+
+  function clampTyped() {
+    const num = scopeFieldToNumber(kind, input.value);
+    if (!Number.isFinite(num)) {
+      return num;
+    }
+    const clamped = Math.min(clampMax, Math.max(clampMin, num));
+    if (hasLinear && kind === "samples") {
+      const snapped = Math.min(linearMax, Math.max(linearMin, clamped));
+      if (String(Math.round(snapped)) !== input.value.trim()) {
+        input.value = formatLinear(snapped);
+      }
+      return snapped;
+    }
+    return clamped;
+  }
+
+  function commit() {
+    clampTyped();
+    const num = markValidity();
+    if (!Number.isFinite(num)) {
+      return;
+    }
+    if (isAcquisitionField) {
+      applyAcquisitionSettings();
+      updateAcquisitionInfo();
+      saveAcquisitionSettings();
+      if (commitTimer) {
+        clearTimeout(commitTimer);
+      }
+      // Debounced so scrolling through several values pushes one device
+      // update (ctrlSet) instead of many.
+      commitTimer = setTimeout(function () {
+        applyStreamAcquisition();
+      }, 250);
+      return;
+    }
+    if (typeof onCommit === "function") {
+      onCommit();
+    }
+  }
+
+  function step(direction) {
+    const current = scopeFieldToNumber(kind, input.value);
+    if (hasLinear) {
+      let base = Number.isFinite(current) ? current : (direction > 0 ? linearMin : linearMax);
+      // Snap to the step grid before moving, so typed values land cleanly.
+      base = Math.round(base / linearStep) * linearStep;
+      let next = base + direction * linearStep;
+      next = Math.min(linearMax, Math.max(linearMin, next));
+      input.value = formatLinear(next);
+      markValidity();
+      commit();
+      return;
+    }
+    if (steps.length === 0) {
+      return;
+    }
+    let targetIndex;
+    if (!Number.isFinite(current)) {
+      targetIndex = direction > 0 ? 0 : steps.length - 1;
+    } else if (direction > 0) {
+      targetIndex = steps.findIndex((entry) => entry.num > current + 1e-12);
+      if (targetIndex === -1) {
+        targetIndex = steps.length - 1;
+      }
+    } else {
+      targetIndex = -1;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].num < current - 1e-12) {
+          targetIndex = i;
+          break;
+        }
+      }
+      if (targetIndex === -1) {
+        targetIndex = 0;
+      }
+    }
+    input.value = steps[targetIndex].label;
+    markValidity();
+    commit();
+  }
+
+  input.addEventListener("wheel", function (event) {
+    // Only step when the field is focused/selected, so scrolling the panel
+    // over an idle field doesn't change it.
+    if (document.activeElement !== input) {
+      return;
+    }
+    event.preventDefault();
+    step(event.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
+
+  input.addEventListener("change", commit);
+  input.addEventListener("input", markValidity);
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commit();
+      input.blur();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      step(1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      step(-1);
+    }
+  });
+
+  markValidity();
+}
+
+setupScopeField(timePerDivControl, function () {
+  updateGrid();
 });
+setupScopeField(hOffsetControl, function () {
+  updateGrid();
+});
+setupScopeField(acquisitionControls.samples, null, { acquisitionField: true });
+setupScopeField(acquisitionControls.rate, null, { acquisitionField: true });
+if (triggerControls.mode) {
+  triggerControls.mode.addEventListener("change", function () {
+    resetTriggerState();
+    updateTriggerOverlay();
+    setTriggerStatus(triggerControls.mode.value === "None" ? "Off" : "Armed");
+  });
+}
+if (triggerControls.source) {
+  triggerControls.source.addEventListener("change", function () {
+    updateTriggerSliderRange();
+    updateTriggerOverlay();
+    resetTriggerState();
+  });
+}
+if (triggerControls.type) {
+  triggerControls.type.addEventListener("change", function () {
+    resetTriggerState();
+    setTriggerStatus(`${triggerControls.type.value} armed`);
+  });
+}
 if (triggerControls.slope) triggerControls.slope.addEventListener("change", resetTriggerState);
+if (triggerControls.position) {
+  triggerControls.position.addEventListener("change", function () {
+    resetTriggerState();
+    updateTriggerOverlay();
+    updateAxisLabels();
+  });
+}
+if (triggerControls.hysteresis) {
+  triggerControls.hysteresis.addEventListener("change", function () {
+    syncTriggerTuningFromUi();
+    resetTriggerState();
+  });
+}
+if (triggerControls.holdoff) {
+  triggerControls.holdoff.addEventListener("change", function () {
+    syncTriggerTuningFromUi();
+    resetTriggerState();
+  });
+}
+if (triggerControls.autoTimeout) {
+  triggerControls.autoTimeout.addEventListener("change", function () {
+    syncTriggerTuningFromUi();
+    resetTriggerState();
+  });
+}
 if (triggerControls.level) {
   triggerControls.level.addEventListener("change", function () {
     setTriggerLevelVolts(parseVolts(triggerControls.level.value), false);
@@ -832,12 +1495,83 @@ if (triggerControls.slider) {
   });
 }
 
+// Click + drag the trigger horizontal line to set the trigger level directly
+// on the plot. Works with mouse and touch via pointer events.
+if (triggerControls.marker && plotArea) {
+  const marker = triggerControls.marker;
+  let dragging = false;
+
+  function triggerVoltsFromClientY(clientY) {
+    const rect = plotArea.getBoundingClientRect();
+    if (!(rect.height > 0)) {
+      return getTriggerLevelVolts();
+    }
+    let fraction = (clientY - rect.top) / rect.height;
+    fraction = Math.max(0, Math.min(1, fraction));
+    // Top of the plot = +span, bottom = -span (matches updateTriggerOverlay).
+    const normalized = 1 - 2 * fraction;
+    const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
+    const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
+    const visibleSpan = getVisibleVoltageSpan(sourceConfig);
+    return normalized * visibleSpan;
+  }
+
+  function applyDragLevel(clientY) {
+    setTriggerLevelVolts(triggerVoltsFromClientY(clientY), true);
+    resetTriggerState();
+  }
+
+  function onMarkerPointerMove(event) {
+    if (!dragging) {
+      return;
+    }
+    event.preventDefault();
+    applyDragLevel(event.clientY);
+  }
+
+  function endMarkerDrag() {
+    if (!dragging) {
+      return;
+    }
+    dragging = false;
+    marker.classList.remove("dragging");
+    window.removeEventListener("pointermove", onMarkerPointerMove);
+    window.removeEventListener("pointerup", endMarkerDrag);
+    window.removeEventListener("pointercancel", endMarkerDrag);
+  }
+
+  marker.addEventListener("pointerdown", function (event) {
+    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+    if (mode === "None") {
+      return; // Marker is hidden when triggering is off.
+    }
+    event.preventDefault();
+    dragging = true;
+    marker.classList.add("dragging");
+    applyDragLevel(event.clientY);
+    window.addEventListener("pointermove", onMarkerPointerMove);
+    window.addEventListener("pointerup", endMarkerDrag);
+    window.addEventListener("pointercancel", endMarkerDrag);
+  });
+}
+
 window.addEventListener("resize", function () {
-  syncScopeCanvasSize();
-  updateGrid();
+  resizeScopeIfNeeded(true);
 });
 
+// Track the actual size of the display box so late layout changes (fonts,
+// CSS grid settling, panel resizing) always keep the canvas resolution correct.
+if (typeof ResizeObserver !== "undefined" && (plotArea || canvas)) {
+  const resizeObserver = new ResizeObserver(function () {
+    resizeScopeIfNeeded();
+  });
+  resizeObserver.observe(plotArea || canvas);
+}
+
 function newFrame() {
+  // Safety net: if the box size changed without firing a resize/observer event
+  // in time, correct the backing store before drawing so nothing is stretched.
+  resizeScopeIfNeeded();
   if (nextFrameBuffer.ready && nextFrameBuffer.sequence !== renderedFrameSequence) {
     renderFrameBuffer(nextFrameBuffer);
     renderedFrameSequence = nextFrameBuffer.sequence;
@@ -849,12 +1583,18 @@ function newFrame() {
 requestAnimationFrame(newFrame);
 refreshConfig();
 syncScopeCanvasSize();
+updateWebglViewport();
+ensurePlotLines(true);
+updateGrid();
 if (acquisitionControls.samples && window.LABSOFT_SAMPLE_COUNT) {
   acquisitionControls.samples.value = String(window.LABSOFT_SAMPLE_COUNT);
 }
 if (acquisitionControls.rate && window.LABSOFT_SAMPLE_RATE_LABEL) {
   acquisitionControls.rate.value = window.LABSOFT_SAMPLE_RATE_LABEL;
 }
+setChannelEnabled("ch1", true);
+setChannelEnabled("ch2", true);
 updateAcquisitionInfo();
 saveAcquisitionSettings();
 setTriggerLevelVolts(0, false);
+setTriggerStatus("Ready");
