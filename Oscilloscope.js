@@ -250,6 +250,13 @@ function getDisplayRenderCount(nominalRenderCount) {
   return Math.max(2, Math.min(nominalRenderCount, scaled));
 }
 
+function getAxisLabelSampleRate() {
+  if (isStreamStopped() && runState.lastRunningSampleRate > 0) {
+    return runState.lastRunningSampleRate;
+  }
+  return getTimebaseSampleRate();
+}
+
 function isStreamStopped() {
   return getSampleRate() <= 0 || getAcquisitionSampleCount() <= 0;
 }
@@ -352,19 +359,23 @@ function startAcquisitionStream() {
   }
   runState.running = true;
   runState.singleArmed = false;
+  runState.lastRunningSampleRate = getSampleRate();
   updateRunButtonUi();
   scheduleStreamApply();
   if (!isStreamStopped()) {
-    setTriggerStatus(triggerControls.mode && triggerControls.mode.value !== "None" ? "Running" : "Running (no trigger)");
+    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+    setTriggerStatus(mode === "None" ? "Free run" : "Running");
   }
 }
 
 function stopAcquisitionStream(statusText) {
   if (!isStreamStopped() && acquisitionControls.rate) {
     runState.lastRunningRateLabel = acquisitionControls.rate.value;
+    runState.lastRunningSampleRate = getSampleRate();
     acquisitionControls.rate.value = "0 Hz";
     applyAcquisitionSettings();
     syncTimePerDivFromRate();
+    updateAxisLabels();
     updateAcquisitionInfo();
     saveAcquisitionSettings();
     scheduleStreamApply();
@@ -390,7 +401,10 @@ function armSingleCapture() {
 }
 
 function setupRunControls() {
-  syncRunPanelModeToTrigger();
+  // Keep Trigger_Mode as authored in HTML (default None); do not overwrite from
+  // the Run panel's Repeated/Screen/Record selector on first load.
+  syncTriggerModeToRunPanel();
+  updateTriggerOverlay();
 
   if (runControls.runButton) {
     runControls.runButton.addEventListener("click", function () {
@@ -416,7 +430,7 @@ function setupRunControls() {
       updateTriggerOverlay();
       const mode = triggerControls.mode ? triggerControls.mode.value : "None";
       if (mode === "None") {
-        setTriggerStatus("Off");
+        setTriggerStatus("Free run");
       } else if (mode === "Single") {
         setTriggerStatus("Single ready");
       } else if (mode === "Normal") {
@@ -528,6 +542,9 @@ if (!window.LABSOFT_SAMPLE_COUNT) {
 }
 const vref = window.LABSOFT_VREF || 5.0;
 const verticalDivisions = 10;
+const TRIGGER_LEVEL_MIN = -25;
+const TRIGGER_LEVEL_MAX = 25;
+const TRIGGER_LEVEL_STEP = 0.1;
 const dcOffsetVolts = window.LABSOFT_DC_OFFSET || 2.5;
 const horizontalDivisions = 10;
 const adcToVolts = (window.LABSOFT_VREF || 5.0) / 4096.0;
@@ -609,7 +626,8 @@ const triggerState = {
 const runState = {
   running: true,
   singleArmed: false,
-  lastRunningRateLabel: "40 kHz"
+  lastRunningRateLabel: "40 kHz",
+  lastRunningSampleRate: 40000
 };
 
 const TRIGGER_POSITION_FRACTIONS = {
@@ -892,15 +910,12 @@ function updateTriggerSliderRange() {
   if (!triggerControls.slider) {
     return;
   }
-  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
-  const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
-  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
-
-  triggerControls.slider.min = String(-visibleSpan);
-  triggerControls.slider.max = String(visibleSpan);
+  triggerControls.slider.min = String(TRIGGER_LEVEL_MIN);
+  triggerControls.slider.max = String(TRIGGER_LEVEL_MAX);
+  triggerControls.slider.step = String(TRIGGER_LEVEL_STEP);
 
   const currentValue = getTriggerLevelVolts();
-  const limited = Math.max(-visibleSpan, Math.min(visibleSpan, currentValue));
+  const limited = Math.max(TRIGGER_LEVEL_MIN, Math.min(TRIGGER_LEVEL_MAX, currentValue));
   triggerControls.slider.value = String(limited);
 
   if (triggerControls.level && document.activeElement !== triggerControls.level) {
@@ -1094,10 +1109,13 @@ function ingestWebSocketFrame(arrayBuffer) {
   let triggered = false;
 
   if (mode === "None") {
-    triggerState.lastTriggerIndex = 0;
+    // Free-run like Auto roll: always update frames, but skip edge search and
+    // hide the on-screen trigger markers.
     triggerState.waitingForTrigger = false;
-    startIndexFloat = 0;
-    setTriggerStatus("Off");
+    startIndexFloat = Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
+    triggerIndex = startIndexFloat + preTriggerSamples;
+    triggerState.lastTriggerIndex = triggerIndex;
+    setTriggerStatus("Free run");
   } else {
     const triggerResult = findTriggerIndexFromPacket(
       frameView,
@@ -1154,29 +1172,14 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
 
   // Place the visible window from either the dragged marker or Horizontal Offset.
-  let placement;
-  if (mode === "None") {
-    // Without triggering, offset is a direct buffer pan (negative values pin at 0).
-    let windowStartFloat = hOffsetSamples;
-    let effectiveRender = renderCount;
-    if (windowStartFloat < 0) {
-      windowStartFloat = 0;
-    } else if (windowStartFloat > maxStartIndex) {
-      const overflow = windowStartFloat - maxStartIndex;
-      effectiveRender = Math.min(sourceLength, renderCount + Math.ceil(overflow));
-      windowStartFloat = sourceLength - effectiveRender;
-    }
-    placement = { windowStartFloat, effectiveRender };
-  } else {
-    placement = computeEffectiveWindow(
-      triggerIndex,
-      preTriggerSamples,
-      hOffsetSamples,
-      renderCount,
-      sourceLength,
-      forcedMarkerFraction
-    );
-  }
+  const placement = computeEffectiveWindow(
+    triggerIndex,
+    preTriggerSamples,
+    hOffsetSamples,
+    renderCount,
+    sourceLength,
+    forcedMarkerFraction
+  );
   startIndexFloat = placement.windowStartFloat;
   const effectiveRender = placement.effectiveRender;
   const startIndex = Math.floor(startIndexFloat);
@@ -1284,10 +1287,7 @@ function getTriggerLevelVolts() {
 }
 
 function setTriggerLevelVolts(volts, syncSelect = true) {
-  const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
-  const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
-  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
-  const limited = Math.max(-visibleSpan, Math.min(visibleSpan, volts));
+  const limited = Math.max(TRIGGER_LEVEL_MIN, Math.min(TRIGGER_LEVEL_MAX, volts));
   if (triggerControls.slider) {
     triggerControls.slider.value = String(limited);
   }
@@ -1617,11 +1617,18 @@ function updateGridLines() {
   }
 }
 
-function updateAxisLabels() {
-  const halfDivisions = verticalDivisions / 2;
-  const vPerDivCh1 = channelConfig.ch1.vPerDiv || 1;
-  const vPerDivCh2 = channelConfig.ch2.vPerDiv || 1;
+function gridLineInputVolts(cfg, divisionIndex) {
+  const vPerDiv = cfg && Number.isFinite(cfg.vPerDiv) && cfg.vPerDiv > 0 ? cfg.vPerDiv : 1;
+  const halfRange = vPerDiv * (verticalDivisions / 2);
+  const yNorm = 1 - (2 * divisionIndex) / verticalDivisions;
+  const scale = cfg && Number.isFinite(cfg.scale) && cfg.scale > 0 ? cfg.scale : 1;
+  const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
+  // cfg.offset already includes -(dcOffsetVolts * scale) for ADS7883 midpoint bias;
+  // subtract dcOffsetVolts so labels read compensated physical voltage (0 V at ~2.5 V ADC).
+  return (yNorm * halfRange - offset) / scale - dcOffsetVolts;
+}
 
+function updateAxisLabels() {
   if (yLabelsHeader) {
     yLabelsHeader.innerHTML = "";
     const ch1 = document.createElement("span");
@@ -1642,8 +1649,8 @@ function updateAxisLabels() {
   }
 
   for (let i = 0; i <= verticalDivisions; i++) {
-    const valueCh1 = (halfDivisions - i) * vPerDivCh1;
-    const valueCh2 = (halfDivisions - i) * vPerDivCh2;
+    const valueCh1 = gridLineInputVolts(channelConfig.ch1, i);
+    const valueCh2 = gridLineInputVolts(channelConfig.ch2, i);
     const top = `${(i / verticalDivisions) * 100}%`;
 
     if (yLabelsLeft) {
@@ -1671,7 +1678,7 @@ function updateAxisLabels() {
 
   if (xLabels) {
     xLabels.innerHTML = "";
-    const sampleRate = getTimebaseSampleRate();
+    const sampleRate = getAxisLabelSampleRate();
     const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
     const actualSpanSeconds = sampleRate > 0 ? (visibleSamples - 1) / sampleRate : 0;
     const unitInfo = chooseTimeUnit(actualSpanSeconds || 1e-6);
@@ -2017,7 +2024,7 @@ if (triggerControls.mode) {
     updateTriggerOverlay();
     const mode = triggerControls.mode.value;
     if (mode === "None") {
-      setTriggerStatus("Off");
+      setTriggerStatus("Free run");
     } else if (mode === "Single") {
       setTriggerStatus("Single ready");
     } else {
