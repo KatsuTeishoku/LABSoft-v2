@@ -6,7 +6,8 @@ body {
     margin: 0;
     font-family: 'Roboto', sans-serif;
     font-weight: bold;
-    background-color: white
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
 }
 
 .container {
@@ -14,6 +15,14 @@ body {
     flex-direction: column;
     align-items: center;
     gap: 20px;
+}
+
+.home_title {
+    font-size: 70px;
+    color: var(--ui-text-strong);
+    font-weight: bold;
+    margin: 0;
+    text-align: center;
 }
 
 .row {
@@ -26,8 +35,8 @@ body {
 .box {
     width: 150px;
     height: 75px;
-    background-color: #393433;
-    color: white;
+    background-color: var(--ui-home-box-bg);
+    color: var(--ui-home-box-text);
     display: flex;
     justify-content: center;
     align-items: center;
@@ -47,13 +56,13 @@ a.box {
 }
 
 a.box:not(.disabled):hover {
-    background-color: #5a5a5a;
+    background-color: var(--ui-home-box-hover);
     transform: translateY(-2px);
 }
 
 .box.disabled {
-    background-color: #cccccc;
-    color: #666666;
+    background-color: var(--ui-home-disabled-bg);
+    color: var(--ui-home-disabled-text);
     pointer-events: none;
     cursor: not-allowed;
     opacity: 0.7;

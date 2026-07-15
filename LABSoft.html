@@ -1,37 +1,160 @@
 <!-- To run locally -->
-<!-- File destination then cmd "python -m http.server 8000" -->
+
+<!-- File destination then cmd "python -m http.server 8000" or py -m http.server 8000-->
+
 <!-- Go to localhost:8000 -->
 
+
+
 <!DOCTYPE html>
+
 <html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
     <title>LABSoft</title>
+
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="LABSoft.css" type="text/css" />
+
+    <link rel="stylesheet" href="ui-theme.css?v=2" type="text/css" />
+    <link rel="stylesheet" href="LABSoft.css?v=2" type="text/css" />
+    <script>
+      (function () {
+        try {
+          if (window.localStorage.getItem("LABSOFT_UI_THEME") !== "light") {
+            document.documentElement.setAttribute("data-theme", "dark");
+          }
+        } catch (e) { /* ignore */ }
+      })();
+    </script>
+    <script>
+      (function () {
+        var THEME_KEY = "LABSOFT_UI_THEME";
+        function currentTheme() {
+          return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        }
+        function applyTheme(theme) {
+          if (theme === "dark") {
+            document.documentElement.setAttribute("data-theme", "dark");
+          } else {
+            document.documentElement.removeAttribute("data-theme");
+          }
+          var toggle = document.getElementById("Theme_Toggle");
+          if (toggle) {
+            var next = theme === "dark" ? "light" : "dark";
+            toggle.setAttribute("aria-label", "Switch to " + next + " mode");
+            toggle.title = "Switch to " + next + " mode";
+          }
+          try {
+            window.localStorage.setItem(THEME_KEY, theme);
+          } catch (e) { /* ignore */ }
+        }
+        function bindThemeToggle() {
+          var saved = null;
+          try { saved = window.localStorage.getItem(THEME_KEY); } catch (e) { saved = null; }
+          applyTheme(saved === "light" ? "light" : "dark");
+          var toggle = document.getElementById("Theme_Toggle");
+          if (toggle && !toggle.dataset.themeBound) {
+            toggle.dataset.themeBound = "1";
+            toggle.addEventListener("click", function () {
+              applyTheme(currentTheme() === "dark" ? "light" : "dark");
+            });
+          }
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", bindThemeToggle);
+        } else {
+          bindThemeToggle();
+        }
+      })();
+    </script>
 </head>
+
 <body>
+
+    <button type="button" id="Theme_Toggle" class="theme_toggle theme_toggle_fixed" aria-label="Switch to light mode" title="Switch to light mode">
+
+        <svg class="theme_icon theme_icon_sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+
+            <circle cx="12" cy="12" r="4" fill="currentColor"/>
+
+            <g stroke="currentColor" stroke-width="2" stroke-linecap="round">
+
+                <line x1="12" y1="2" x2="12" y2="5"/>
+
+                <line x1="12" y1="19" x2="12" y2="22"/>
+
+                <line x1="2" y1="12" x2="5" y2="12"/>
+
+                <line x1="19" y1="12" x2="22" y2="12"/>
+
+                <line x1="4.9" y1="4.9" x2="7.1" y2="7.1"/>
+
+                <line x1="16.9" y1="16.9" x2="19.1" y2="19.1"/>
+
+                <line x1="16.9" y1="7.1" x2="19.1" y2="4.9"/>
+
+                <line x1="4.9" y1="19.1" x2="7.1" y2="16.9"/>
+
+            </g>
+
+        </svg>
+
+        <svg class="theme_icon theme_icon_moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+
+            <path fill="currentColor" d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z"/>
+
+        </svg>
+
+    </button>
+
     <div class="container">
+
         <!-- Row 1 -->
+
         <div class="row">
-            <p style="font-size: 70px; color: black; font-weight: bold;">Lab in A Box (LAB)</p>
+
+            <p class="home_title">Lab in A Box (LAB)</p>
+
         </div>
+
         
+
         <!-- Row 2 -->
+
         <div class="row">
+
             <a href="/Oscilloscope.html" class="box">Oscilloscope</a>
+
             <a href="/Function Generator.html" class="box">Function Generator</a>
+
             <a href="#" class="box disabled" tabindex="-1">Logic Analyzer</a>
+
         </div>
+
         
+
         <!-- Row 3 -->
+
         <div class="row">
+
             <a href="#" class="box disabled" tabindex="-1">Digital Circuit Checker</a>
+
             <a href="#" class="box disabled" tabindex="-1">LAB Checker - Digital</a>
+
             <a href="#" class="box disabled" tabindex="-1">Analog Circuit Checker</a>
+
             <a href="#" class="box disabled" tabindex="-1">LAB Checker - Analog</a>
+
         </div>
+
     </div>
+
 </body>
+
 </html>
+

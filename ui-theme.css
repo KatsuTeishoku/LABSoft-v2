@@ -1,0 +1,110 @@
+/* Shared Light / Dark Mode tokens for LABSoft UI chrome.
+   Only .scope_frame (the black oscilloscope display) is excluded. */
+:root {
+    --ui-bg: #ffffff;
+    --ui-bg-subtle: #f9f9f9;
+    --ui-bg-muted: #eae8eb;
+    --ui-bg-chip: #dddbde;
+    --ui-bg-status: #f0f0f0;
+    --ui-text: #333333;
+    --ui-text-strong: #111111;
+    --ui-text-muted: #444444;
+    --ui-border: #dddddd;
+    --ui-field-bg: #ffffff;
+    --ui-field-border: #cfcfcf;
+    --ui-field-hover: #9ad6e6;
+    --ui-focus: #00bcd4;
+    --ui-focus-ring: rgba(0, 188, 212, 0.25);
+    --ui-btn-bg: #e8e8e8;
+    --ui-btn-text: #222222;
+    --ui-btn-border: #bbbbbb;
+    --ui-enable-off-bg: #e6e6e6;
+    --ui-enable-off-text: #666666;
+    --ui-enable-off-border: #bbbbbb;
+    --ui-menu-link: #000000;
+    --ui-theme-btn-bg: #f0f0f0;
+    --ui-theme-btn-hover: #e0e0e0;
+    --ui-shadow: rgba(0, 0, 0, 0.05);
+    --ui-home-box-bg: #393433;
+    --ui-home-box-text: #ffffff;
+    --ui-home-box-hover: #5a5a5a;
+    --ui-home-disabled-bg: #cccccc;
+    --ui-home-disabled-text: #666666;
+}
+
+html[data-theme="dark"],
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --ui-bg: #1a1a1e;
+    --ui-bg-subtle: #242428;
+    --ui-bg-muted: #2a2a30;
+    --ui-bg-chip: #35353c;
+    --ui-bg-status: #2e2e34;
+    --ui-text: #d8d8de;
+    --ui-text-strong: #f0f0f4;
+    --ui-text-muted: #b0b0b8;
+    --ui-border: #3e3e46;
+    --ui-field-bg: #1e1e24;
+    --ui-field-border: #4a4a54;
+    --ui-field-hover: #5a9eab;
+    --ui-focus: #26c6da;
+    --ui-focus-ring: rgba(38, 198, 218, 0.3);
+    --ui-btn-bg: #35353c;
+    --ui-btn-text: #e8e8ee;
+    --ui-btn-border: #55555e;
+    --ui-enable-off-bg: #3a3a42;
+    --ui-enable-off-text: #9a9aa4;
+    --ui-enable-off-border: #55555e;
+    --ui-menu-link: #f0f0f4;
+    --ui-theme-btn-bg: #2e2e34;
+    --ui-theme-btn-hover: #3a3a42;
+    --ui-shadow: rgba(0, 0, 0, 0.35);
+    --ui-home-box-bg: #4a4a54;
+    --ui-home-box-text: #f0f0f4;
+    --ui-home-box-hover: #5e5e6a;
+    --ui-home-disabled-bg: #3a3a42;
+    --ui-home-disabled-text: #888894;
+}
+
+.theme_toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid var(--ui-border);
+    border-radius: 8px;
+    background-color: var(--ui-theme-btn-bg);
+    color: var(--ui-text-strong);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.theme_toggle:hover {
+    background-color: var(--ui-theme-btn-hover);
+}
+
+.theme_toggle .theme_icon {
+    display: none;
+}
+
+/* Light Mode active -> Sun; Dark Mode active -> Moon. */
+html:not([data-theme="dark"]) .theme_toggle .theme_icon_sun,
+:root:not([data-theme="dark"]) .theme_toggle .theme_icon_sun {
+    display: block;
+}
+
+html[data-theme="dark"] .theme_toggle .theme_icon_moon,
+:root[data-theme="dark"] .theme_toggle .theme_icon_moon {
+    display: block;
+}
+
+/* Fixed top-right placement for pages without a menu bar (e.g. LABSoft home). */
+.theme_toggle_fixed {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    z-index: 1000;
+}
