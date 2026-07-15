@@ -11,6 +11,7 @@
 
 // libwebsockets (-G # = set target frame #, -O = WebServer print)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 200000
+// sudo ./rpi_adc_stream_web -W -N 4000 -R 200000
 // sudo ./rpi_adc_stream_web -W -N 2000 -G 15 -O
 
 
