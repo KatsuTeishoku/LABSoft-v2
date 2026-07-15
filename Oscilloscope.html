@@ -219,9 +219,9 @@
                 <div>
                     <p>Mode</p>
                     <select name="Trigger_Mode" id="Trigger_Mode">
-                        <option value="None">None</option>
+                        <option value="None" selected>None</option>
                         <option value="Normal">Normal</option>
-                        <option value="Auto" selected>Auto</option>
+                        <option value="Auto">Auto</option>
                         <option value="Single">Single</option>
                     </select>
 
@@ -256,8 +256,8 @@
                     <p>Level</p>
                     <input type="text" inputmode="text" name="Trigger_Level" id="Trigger_Level"
                         class="scope_field" value="0 V" autocomplete="off"
-                        title="Type a level, drag the trigger line, or scroll up/down to step"
-                        data-step-values="25 V,10 V,5 V,2 V,1 V,500 mV,200 mV,100 mV,50 mV,20 mV,10 mV,5 mV,2 mV,1 mV,0 V,-1 mV,-2 mV,-5 mV,-10 mV,-20 mV,-50 mV,-100 mV,-200 mV,-500 mV,-1 V,-2 V,-5 V,-10 V,-25 V"
+                        title="Type a level (-25 V to +25 V), drag the trigger line, or scroll up/down in 0.1 V steps"
+                        data-step="0.1" data-step-min="-25" data-step-max="25" data-min="-25" data-max="25"
                         data-field-kind="volts">
 
                     <p>Hysteresis</p>
@@ -331,7 +331,7 @@
             <div id="Acquisition_Info" class="trigger_buffer_info acquisition_info_panel"></div>
 
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=13"></script>
+            <script src="Oscilloscope.js?v=19"></script>
             <script>
                 window.LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws";
                 window.LABSOFT_VREF = 5.0;
