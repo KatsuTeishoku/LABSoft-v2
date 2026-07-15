@@ -310,6 +310,25 @@ function saveAcquisitionSettings() {
   }
 }
 
+// Rolling frames-per-second counter for the incoming waveform frames.
+let fpsFrameCount = 0;
+let fpsLastSampleTime = 0;
+let fpsValue = 0;
+function recordFrameForFps() {
+  fpsFrameCount += 1;
+  const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+  if (fpsLastSampleTime === 0) {
+    fpsLastSampleTime = now;
+    return;
+  }
+  const elapsed = now - fpsLastSampleTime;
+  if (elapsed >= 500) {
+    fpsValue = (fpsFrameCount * 1000) / elapsed;
+    fpsFrameCount = 0;
+    fpsLastSampleTime = now;
+  }
+}
+
 function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
     return;
@@ -330,6 +349,7 @@ function updateAcquisitionInfo() {
     `${sampleCount} acquired @ ${formatSamplingRate(sampleRate)} = ${formatDuration(captureSeconds)}` +
     `   |   Display window: ${displayCount} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
     `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
+    `   |   ${fpsValue.toFixed(1)} fps` +
     timebaseNote;
 }
 
@@ -853,6 +873,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
+  recordFrameForFps();
   updateTriggerOverlay();
   updateAxisLabels();
   updateAcquisitionInfo();
@@ -1408,6 +1429,10 @@ function setupScopeField(input, onCommit, fieldOptions) {
     if (kind === "samples") {
       return String(Math.round(num));
     }
+    if (kind === "volts") {
+      // Trim float error from 0.1 steps and keep the "V" unit suffix.
+      return `${Number(num.toFixed(3))} V`;
+    }
     return String(num);
   }
 
@@ -1423,10 +1448,11 @@ function setupScopeField(input, onCommit, fieldOptions) {
       return num;
     }
     const clamped = Math.min(clampMax, Math.max(clampMin, num));
-    if (hasLinear && kind === "samples") {
+    if (hasLinear) {
       const snapped = Math.min(linearMax, Math.max(linearMin, clamped));
-      if (String(Math.round(snapped)) !== input.value.trim()) {
-        input.value = formatLinear(snapped);
+      const formatted = formatLinear(snapped);
+      if (formatted !== input.value.trim()) {
+        input.value = formatted;
       }
       return snapped;
     }
