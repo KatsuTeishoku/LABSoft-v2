@@ -18,7 +18,7 @@
         </div>
 
         <div class="menu2">
-            <a href="#">Oscilloscope</a>
+            <!-- <a href="#">Oscilloscope</a>
             <a href="#">Voltmeter</a>
             <a href="#">Ohmmeter</a>
             <a href="#">Function Generator</a>
@@ -27,14 +27,16 @@
             <a href="#">Digital Circuit Checker</a>
             <a href="#">LABChecker - Digital</a>
             <a href="#">Analog Circuit Checker</a>
-            <a href="#">LABChecker - Analog</a>
+            <a href="#">LABChecker - Analog</a> -->
         </div>
 
-        <div class="status_bar"></div>
+        <!-- <div class="status_bar"></div> -->
 
-        <div class="channel_1_text">Channel 1</div>
+        
         
         <div class="channel_1_buttons">
+            <div class="channel_1_text">Channel 1</div>
+
             <button type="button" id="Ch1_Enable" class="channel_enable_btn active" aria-pressed="true">Ch. 1 Enable</button>
             <br>
             <button type="button">AC Coupling</button>
@@ -58,14 +60,15 @@
             <input type="text" inputmode="text" name="V_Offset_Input_1" id="V_Offset_Input_1"
                 class="scope_field" value="0 V" autocomplete="off"
                 title="Type a value, or scroll up/down to step"
-                data-step-values="25 V,10 V,5 V,2 V,1 V,500 mV,200 mV,100 mV,50 mV,20 mV,10 mV,5 mV,2 mV,1 mV,0 V,-1 mV,-2 mV,-5 mV,-10 mV,-20 mV,-50 mV,-100 mV,-200 mV,-500 mV,-1 V,-2 V,-2.5 V,-5 V,-10 V,-25 V"
+                data-step="0.1" data-step-min="-10" data-step-max="10" data-min="-10" data-max="10"
                 data-field-kind="volts">
 
         </div>
 
-        <div class="channel_2_text">Channel 2</div>
+        
 
         <div class="channel_2_buttons">
+            <div class="channel_2_text">Channel 2</div>
             <button type="button" id="Ch2_Enable" class="channel_enable_btn active" aria-pressed="true">Ch. 2 Enable</button>
             <br>
             <button type="button">AC Coupling</button>
@@ -89,7 +92,7 @@
             <input type="text" inputmode="text" name="V_Offset_Input_2" id="V_Offset_Input_2"
                 class="scope_field" value="0 V" autocomplete="off"
                 title="Type a value, or scroll up/down to step"
-                data-step-values="25 V,10 V,5 V,2 V,1 V,500 mV,200 mV,100 mV,50 mV,20 mV,10 mV,5 mV,2 mV,1 mV,0 V,-1 mV,-2 mV,-5 mV,-10 mV,-20 mV,-50 mV,-100 mV,-200 mV,-500 mV,-1 V,-2 V,-5 V,-10 V,-25 V"
+                data-step="0.1" data-step-min="-5" data-step-max="5" data-min="-5" data-max="5"
                 data-field-kind="volts">
         </div>
 
@@ -245,11 +248,11 @@
                             </div>
                         </div>
                         <div id="x_labels" class="x_labels"></div>
-                        <div class="trigger_axis_row">
+                        <!-- <div class="trigger_axis_row">
                             <label for="Trigger_Level_Slider" class="trigger_axis_label">Trigger Level</label>
                             <input id="Trigger_Level_Slider" class="trigger_level_slider" type="range" min="-25" max="25" step="0.01" value="0">
                             <div id="Trigger_Level_Value" class="trigger_level_value">0.00 V</div>
-                        </div>
+                        </div> -->
                     </div>
                     <div class="plot_pad"></div>
                 </div>
