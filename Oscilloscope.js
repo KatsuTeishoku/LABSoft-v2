@@ -141,17 +141,65 @@ function formatDuration(seconds) {
   return `${formatNumber(seconds * 1e6)} us`;
 }
 
+// Signed time formatter used by the Horizontal Offset field (can go negative).
+function formatOffsetTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds === 0) {
+    return "0 s";
+  }
+  const sign = seconds < 0 ? "-" : "";
+  const abs = Math.abs(seconds);
+  if (abs >= 1) {
+    return `${sign}${toSignificant(abs, 5)} s`;
+  }
+  if (abs >= 1e-3) {
+    return `${sign}${toSignificant(abs * 1e3, 5)} ms`;
+  }
+  if (abs >= 1e-6) {
+    return `${sign}${toSignificant(abs * 1e6, 5)} us`;
+  }
+  return `${sign}${toSignificant(abs * 1e9, 5)} ns`;
+}
+
+function toSignificant(value, digits) {
+  if (!Number.isFinite(value) || value === 0) {
+    return "0";
+  }
+  // Round to N significant digits, then drop any redundant trailing zeros.
+  return Number(value.toPrecision(digits)).toString();
+}
+
 function formatTimePerDiv(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return "0 s/div";
   }
+  let scaled;
+  let unit;
   if (seconds >= 1) {
-    return `${formatNumber(seconds)} s/div`;
+    scaled = seconds;
+    unit = "s";
+  } else if (seconds >= 1e-3) {
+    scaled = seconds * 1e3;
+    unit = "ms";
+  } else if (seconds >= 1e-6) {
+    scaled = seconds * 1e6;
+    unit = "us";
+  } else {
+    scaled = seconds * 1e9;
+    unit = "ns";
   }
-  if (seconds >= 1e-3) {
-    return `${formatNumber(seconds * 1e3)} ms/div`;
+  // Fixed at 5 significant digits so the derived value never runs long.
+  return `${toSignificant(scaled, 5)} ${unit}/div`;
+}
+
+function formatTriggerVolts(volts) {
+  if (!Number.isFinite(volts)) {
+    return "0 V";
   }
-  return `${formatNumber(seconds * 1e6)} us/div`;
+  const abs = Math.abs(volts);
+  if (abs !== 0 && abs < 1) {
+    return `${toSignificant(volts * 1e3, 4)} mV`;
+  }
+  return `${toSignificant(volts, 4)} V`;
 }
 
 function computeDisplaySampleCount(sampleCount) {
@@ -274,11 +322,15 @@ function updateAcquisitionInfo() {
   const captureSeconds = sampleRate > 0 ? sampleCount / sampleRate : 0;
   const windowSeconds = sampleRate > 0 ? (displayCount - 1) / sampleRate : 0;
   const effectiveTimePerDiv = windowSeconds / horizontalDivisions;
+  const selectedSpan = getSelectedTimeSpanSeconds();
+  const timebaseNote = selectedSpan > windowSeconds + 1e-12
+    ? `   |   Time/div limited by capture (requested ${formatTimePerDiv(selectedSpan / horizontalDivisions)}, showing ${formatTimePerDiv(effectiveTimePerDiv)})`
+    : "";
   acquisitionInfo.textContent =
-    `${sampleCount} acquired @ ${formatSamplingRate(sampleRate)} = ${formatDuration(captureSeconds)}\n` +
-    `Display window: ${displayCount} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})\n` +
-    `Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)\n` +
-    `Sampling rate sets the horizontal zoom (Time/div is derived)`;
+    `${sampleCount} acquired @ ${formatSamplingRate(sampleRate)} = ${formatDuration(captureSeconds)}` +
+    `   |   Display window: ${displayCount} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
+    `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
+    timebaseNote;
 }
 
 applyAcquisitionSettings();
@@ -439,13 +491,55 @@ function getSelectedTimeSpanSeconds() {
 }
 
 function getVisibleSampleCount() {
-  // The visible window is always the full ~70% display buffer. The sampling
-  // rate (not Time/div) determines how much *time* that window spans, so the
-  // rate acts as the real horizontal zoom: higher rate -> shorter captured
-  // span shown -> zoomed in; lower rate -> longer span -> zoomed out.
+  // The visible window is the full ~70% display buffer. Its *time span* is set
+  // by the sampling rate (span = samples / rate). Time/Division is a linked
+  // view of the same knob: changing Time/div rescales the sampling rate, and
+  // changing the rate rescales Time/div (see rateForTimePerDiv / timePerDivForRate).
   const acquisitionCount = getAcquisitionSampleCount();
   const maxDisplay = getMaxDisplaySampleCount();
   return Math.max(2, Math.min(maxDisplay, acquisitionCount));
+}
+
+// Time/Division <-> Sampling Rate are two views of the same horizontal zoom for
+// the fixed display window: span = (displaySamples - 1) / rate, Time/div = span / divisions.
+function timePerDivForRate(rate) {
+  const displayCount = getVisibleSampleCount();
+  if (!(rate > 0) || displayCount < 2) {
+    return 0;
+  }
+  return (displayCount - 1) / (rate * horizontalDivisions);
+}
+
+function rateForTimePerDiv(seconds) {
+  const displayCount = getVisibleSampleCount();
+  const span = seconds * horizontalDivisions;
+  if (!(span > 0) || displayCount < 2) {
+    return 0;
+  }
+  return Math.min(MAX_SAMPLE_RATE, Math.max(0, Math.round((displayCount - 1) / span)));
+}
+
+let linkedStreamTimer = null;
+function scheduleStreamApply() {
+  // Debounce the device push so scrolling coalesces into one ctrlSet.
+  if (linkedStreamTimer) {
+    clearTimeout(linkedStreamTimer);
+  }
+  linkedStreamTimer = setTimeout(applyStreamAcquisition, 250);
+}
+
+function syncTimePerDivFromRate() {
+  if (timePerDivControl && document.activeElement !== timePerDivControl) {
+    timePerDivControl.value = formatTimePerDiv(timePerDivForRate(getSampleRate()));
+  }
+}
+
+function syncRateFromTimePerDiv() {
+  if (!acquisitionControls.rate || document.activeElement === acquisitionControls.rate) {
+    return;
+  }
+  const info = parseTimePerDiv(timePerDivControl ? timePerDivControl.value : "");
+  acquisitionControls.rate.value = formatSamplingRate(rateForTimePerDiv(info.seconds));
 }
 
 function getHorizontalOffsetSamples() {
@@ -498,18 +592,9 @@ function updateTriggerSliderRange() {
   const limited = Math.max(-visibleSpan, Math.min(visibleSpan, currentValue));
   triggerControls.slider.value = String(limited);
 
-  if (triggerControls.level) {
-    let closestOption = triggerControls.level.options[0];
-    let closestDistance = Number.POSITIVE_INFINITY;
-    for (const option of triggerControls.level.options) {
-      const optionVolts = parseVolts(option.value || option.textContent);
-      const distance = Math.abs(optionVolts - limited);
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestOption = option;
-      }
-    }
-    triggerControls.level.value = closestOption.value;
+  if (triggerControls.level && document.activeElement !== triggerControls.level) {
+    triggerControls.level.value = formatTriggerVolts(limited);
+    triggerControls.level.classList.remove("invalid");
   }
 }
 
@@ -841,18 +926,11 @@ function setTriggerLevelVolts(volts, syncSelect = true) {
   if (triggerControls.slider) {
     triggerControls.slider.value = String(limited);
   }
-  if (syncSelect && triggerControls.level) {
-    let closestOption = triggerControls.level.options[0];
-    let closestDistance = Number.POSITIVE_INFINITY;
-    for (const option of triggerControls.level.options) {
-      const optionVolts = parseVolts(option.value || option.textContent);
-      const distance = Math.abs(optionVolts - limited);
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestOption = option;
-      }
-    }
-    triggerControls.level.value = closestOption.value;
+  // Mirror the continuous level into the Trigger Level text field, unless the
+  // user is actively typing in it.
+  if (syncSelect && triggerControls.level && document.activeElement !== triggerControls.level) {
+    triggerControls.level.value = formatTriggerVolts(limited);
+    triggerControls.level.classList.remove("invalid");
   }
   updateTriggerOverlay();
 }
@@ -906,7 +984,15 @@ function updateTriggerOverlay() {
     marker.style.display = mode === "None" ? "none" : "block";
   }
   if (positionMarker) {
-    const leftPercent = fraction * 100;
+    // Where the trigger sample actually lands in the current window, so the
+    // marker slides with the Horizontal Offset (panning) instead of sitting at
+    // the nominal Trigger Position. Falls back to the nominal fraction until a
+    // frame has been placed.
+    let markerFraction = fraction;
+    if (lastVisibleSampleCount > 1 && Number.isFinite(lastTriggerIndexInWindow)) {
+      markerFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
+    }
+    const leftPercent = markerFraction * 100;
     positionMarker.style.left = `${Math.max(0, Math.min(100, leftPercent))}%`;
     if (mode === "None") {
       positionMarker.classList.remove("visible");
@@ -995,6 +1081,9 @@ function parseTimePerDiv(value) {
   if (text.includes("us")) {
     return { seconds: num * 1e-6, unit: "us", unitScale: 1e-6 };
   }
+  if (text.includes("ns")) {
+    return { seconds: num * 1e-9, unit: "ns", unitScale: 1e-9 };
+  }
   return { seconds: num, unit: "s", unitScale: 1 };
 }
 
@@ -1016,6 +1105,9 @@ function parseTimeValue(value) {
   }
   if (text.includes("us")) {
     return num * 1e-6;
+  }
+  if (text.includes("ns")) {
+    return num * 1e-9;
   }
   return num;
 }
@@ -1114,10 +1206,10 @@ function updateAxisLabels() {
   if (yLabelsHeader) {
     yLabelsHeader.innerHTML = "";
     const ch1 = document.createElement("span");
-    ch1.textContent = channelConfig.ch1.enabled ? "CH1" : "CH1 off";
+    ch1.textContent = "CH1";
     ch1.style.color = channelConfig.ch1.enabled ? "#ffff00" : "#777";
     const ch2 = document.createElement("span");
-    ch2.textContent = channelConfig.ch2.enabled ? "CH2" : "CH2 off";
+    ch2.textContent = "CH2";
     ch2.style.color = channelConfig.ch2.enabled ? "#00cec8" : "#777";
     yLabelsHeader.appendChild(ch1);
     yLabelsHeader.appendChild(ch2);
@@ -1164,15 +1256,6 @@ function updateAxisLabels() {
     const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
     const actualSpanSeconds = sampleRate > 0 ? (visibleSamples - 1) / sampleRate : 0;
     const unitInfo = chooseTimeUnit(actualSpanSeconds || 1e-6);
-
-    // Time/div is now derived from the rate-driven window; keep the field
-    // showing the effective value (unless the user is actively editing it).
-    if (timePerDivControl && document.activeElement !== timePerDivControl) {
-      const effectiveTimePerDiv = formatTimePerDiv(actualSpanSeconds / horizontalDivisions);
-      if (timePerDivControl.value !== effectiveTimePerDiv) {
-        timePerDivControl.value = effectiveTimePerDiv;
-      }
-    }
     const triggerFraction = getTriggerPositionFraction();
     const centerIndex = horizontalDivisions / 2;
     const plotWidth = Math.max(1, canvas.clientWidth || plotPointCount || visibleSamples);
@@ -1183,6 +1266,13 @@ function updateAxisLabels() {
     const mode = triggerControls.mode ? triggerControls.mode.value : "None";
     const triggerSampleIndex = Number.isFinite(triggerState.lastTriggerIndex) ? triggerState.lastTriggerIndex : 0;
     const windowStart = Number.isFinite(lastWindowStartIndex) ? lastWindowStartIndex : 0;
+    // On-screen fraction where the trigger (time 0) actually sits, so the "0"
+    // label highlight tracks the draggable vertical marker as it pans.
+    let markerFraction = triggerFraction;
+    if (lastVisibleSampleCount > 1 && Number.isFinite(lastTriggerIndexInWindow)) {
+      markerFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
+    }
+    const highlightTolerance = 0.5 / horizontalDivisions;
 
     for (let i = 0; i <= horizontalDivisions; i++) {
       const shouldShowLabel = i === centerIndex || i === 0 || i === horizontalDivisions || i % labelStep === 0;
@@ -1196,12 +1286,18 @@ function updateAxisLabels() {
       const timeValueSeconds = sampleRate > 0 ? samplesFromTrigger / sampleRate : 0;
       const timeValue = timeValueSeconds / unitInfo.unitScale;
       const label = document.createElement("div");
-      label.textContent = `${formatNumber(timeValue)} ${unitInfo.unit}`;
+      label.textContent = `${toSignificant(timeValue, 4)} ${unitInfo.unit}`;
       label.style.position = "absolute";
       label.style.bottom = "0";
       label.style.left = `${fractionAcrossScreen * 100}%`;
-      label.style.transform = "translateX(-50%)";
-      if (mode !== "None" && Math.abs(fractionAcrossScreen - triggerFraction) < 0.001) {
+      // First label is left-tucked so it doesn't spill into the narrow y-axis;
+      // the last label stays centered and overflows into the right pad column.
+      if (i === 0) {
+        label.style.transform = "translateX(0)";
+      } else {
+        label.style.transform = "translateX(-50%)";
+      }
+      if (mode !== "None" && Math.abs(fractionAcrossScreen - markerFraction) < highlightTolerance) {
         label.style.color = "#ffcc7a";
       }
       xLabels.appendChild(label);
@@ -1237,11 +1333,11 @@ function refreshConfig() {
 }
 
 if (ch1Controls.scale) ch1Controls.scale.addEventListener("change", refreshConfig);
-if (ch1Controls.range) ch1Controls.range.addEventListener("change", refreshConfig);
-if (ch1Controls.offset) ch1Controls.offset.addEventListener("change", refreshConfig);
 if (ch2Controls.scale) ch2Controls.scale.addEventListener("change", refreshConfig);
-if (ch2Controls.range) ch2Controls.range.addEventListener("change", refreshConfig);
-if (ch2Controls.offset) ch2Controls.offset.addEventListener("change", refreshConfig);
+setupScopeField(ch1Controls.range, refreshConfig);
+setupScopeField(ch1Controls.offset, refreshConfig);
+setupScopeField(ch2Controls.range, refreshConfig);
+setupScopeField(ch2Controls.offset, refreshConfig);
 if (ch1Controls.enable) {
   ch1Controls.enable.addEventListener("click", function () {
     setChannelEnabled("ch1", !channelConfig.ch1.enabled);
@@ -1268,6 +1364,9 @@ function scopeFieldToNumber(kind, value) {
   }
   if (kind === "time-signed") {
     return parseTimeValue(value);
+  }
+  if (kind === "volts") {
+    return parseVolts(value);
   }
   const n = parseFloat(value);
   return Number.isFinite(n) ? n : NaN;
@@ -1302,6 +1401,7 @@ function setupScopeField(input, onCommit, fieldOptions) {
   const clampMax = Number.isFinite(parseFloat(input.dataset.max)) ? parseFloat(input.dataset.max) : Infinity;
 
   const isAcquisitionField = !!(fieldOptions && fieldOptions.acquisitionField);
+  const debounceMs = fieldOptions && Number.isFinite(fieldOptions.debounceMs) ? fieldOptions.debounceMs : 0;
   let commitTimer = null;
 
   function formatLinear(num) {
@@ -1354,7 +1454,16 @@ function setupScopeField(input, onCommit, fieldOptions) {
       return;
     }
     if (typeof onCommit === "function") {
-      onCommit();
+      if (debounceMs > 0) {
+        // Coalesce rapid scrolls into a single recompute, just like the
+        // Sampling Rate field, so stepping feels smooth.
+        if (commitTimer) {
+          clearTimeout(commitTimer);
+        }
+        commitTimer = setTimeout(onCommit, debounceMs);
+      } else {
+        onCommit();
+      }
     }
   }
 
@@ -1428,14 +1537,32 @@ function setupScopeField(input, onCommit, fieldOptions) {
   markValidity();
 }
 
+// Time/Division scrolls/types just like Sampling Rate: it rescales the sampling
+// rate (span = displaySamples / rate) and pushes the new rate to the device.
 setupScopeField(timePerDivControl, function () {
-  updateGrid();
+  syncRateFromTimePerDiv();
+  applyAcquisitionSettings();
+  updateAcquisitionInfo();
+  saveAcquisitionSettings();
+  scheduleStreamApply();
 });
 setupScopeField(hOffsetControl, function () {
   updateGrid();
 });
-setupScopeField(acquisitionControls.samples, null, { acquisitionField: true });
-setupScopeField(acquisitionControls.rate, null, { acquisitionField: true });
+setupScopeField(acquisitionControls.samples, function () {
+  applyAcquisitionSettings();
+  syncTimePerDivFromRate();
+  updateAcquisitionInfo();
+  saveAcquisitionSettings();
+  scheduleStreamApply();
+});
+setupScopeField(acquisitionControls.rate, function () {
+  applyAcquisitionSettings();
+  syncTimePerDivFromRate();
+  updateAcquisitionInfo();
+  saveAcquisitionSettings();
+  scheduleStreamApply();
+});
 if (triggerControls.mode) {
   triggerControls.mode.addEventListener("change", function () {
     resetTriggerState();
@@ -1482,12 +1609,10 @@ if (triggerControls.autoTimeout) {
     resetTriggerState();
   });
 }
-if (triggerControls.level) {
-  triggerControls.level.addEventListener("change", function () {
-    setTriggerLevelVolts(parseVolts(triggerControls.level.value), false);
-    resetTriggerState();
-  });
-}
+setupScopeField(triggerControls.level, function () {
+  setTriggerLevelVolts(parseVolts(triggerControls.level.value), true);
+  resetTriggerState();
+});
 if (triggerControls.slider) {
   triggerControls.slider.addEventListener("input", function () {
     setTriggerLevelVolts(parseFloat(triggerControls.slider.value), true);
@@ -1555,6 +1680,80 @@ if (triggerControls.marker && plotArea) {
   });
 }
 
+// Click + drag the vertical trigger line horizontally to pan the trace. Dragging
+// it rewrites the Horizontal Offset so the two stay in lock-step.
+if (triggerControls.positionMarker && plotArea) {
+  const posMarker = triggerControls.positionMarker;
+  let draggingPos = false;
+  let lastPosTarget = getTriggerPositionFraction();
+
+  // Turn a horizontal screen fraction (0..1) into the matching Horizontal Offset
+  // and move the marker there. Only the Horizontal Offset is affected; the
+  // Trigger Position setting is left untouched.
+  function applyOffsetForFraction(target) {
+    target = Math.max(0, Math.min(1, target));
+    lastPosTarget = target;
+    posMarker.style.left = `${target * 100}%`;
+
+    const sampleRate = getSampleRate();
+    if (!(sampleRate > 0) || !hOffsetControl) {
+      return;
+    }
+    const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+    const triggerFraction = getTriggerPositionFraction();
+    // screenFraction = triggerFraction - offsetSamples / (N - 1)
+    const offsetSamples = (triggerFraction - target) * (visibleSamples - 1);
+    const offsetSeconds = offsetSamples / sampleRate;
+    hOffsetControl.value = formatOffsetTime(offsetSeconds);
+    updateGrid();
+    updateAxisLabels();
+  }
+
+  function fractionFromClientX(clientX) {
+    const rect = plotArea.getBoundingClientRect();
+    if (!(rect.width > 0)) {
+      return lastPosTarget;
+    }
+    return (clientX - rect.left) / rect.width;
+  }
+
+  function onPosPointerMove(event) {
+    if (!draggingPos) {
+      return;
+    }
+    event.preventDefault();
+    applyOffsetForFraction(fractionFromClientX(event.clientX));
+  }
+
+  function endPosDrag() {
+    if (!draggingPos) {
+      return;
+    }
+    draggingPos = false;
+    posMarker.classList.remove("dragging");
+    window.removeEventListener("pointermove", onPosPointerMove);
+    window.removeEventListener("pointerup", endPosDrag);
+    window.removeEventListener("pointercancel", endPosDrag);
+    // Snap to the nearest Time/div gridline so the trace re-stabilizes.
+    const snapped = Math.round(lastPosTarget * horizontalDivisions) / horizontalDivisions;
+    applyOffsetForFraction(snapped);
+  }
+
+  posMarker.addEventListener("pointerdown", function (event) {
+    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+    if (mode === "None") {
+      return; // Marker is hidden when triggering is off.
+    }
+    event.preventDefault();
+    draggingPos = true;
+    posMarker.classList.add("dragging");
+    applyOffsetForFraction(fractionFromClientX(event.clientX));
+    window.addEventListener("pointermove", onPosPointerMove);
+    window.addEventListener("pointerup", endPosDrag);
+    window.addEventListener("pointercancel", endPosDrag);
+  });
+}
+
 window.addEventListener("resize", function () {
   resizeScopeIfNeeded(true);
 });
@@ -1592,6 +1791,8 @@ if (acquisitionControls.samples && window.LABSOFT_SAMPLE_COUNT) {
 if (acquisitionControls.rate && window.LABSOFT_SAMPLE_RATE_LABEL) {
   acquisitionControls.rate.value = window.LABSOFT_SAMPLE_RATE_LABEL;
 }
+// Show Time/div derived from the initial sampling rate so the two stay linked.
+syncTimePerDivFromRate();
 setChannelEnabled("ch1", true);
 setChannelEnabled("ch2", true);
 updateAcquisitionInfo();

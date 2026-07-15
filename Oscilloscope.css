@@ -155,6 +155,20 @@
     box-shadow: 0 2px 4px rgba(0,0,0,0.05);
 }
 
+/* Acquisition info sits directly beneath the oscilloscope display, spanning its
+   full width so the readout can stretch across a single line. */
+.acquisition_info_panel {
+    box-sizing: border-box;
+    width: 100%;
+    margin: 8px 0 2px 0;
+    padding: 8px 12px;
+    background-color: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
 .Horizontal_Offset_text {
     grid-column-start: 10;
     grid-row-start: 13;
@@ -286,8 +300,12 @@
     min-width: 0;
     --plot-width: 1000px;
     --plot-height: 600px;
-    --y-axis-width: 120px;
-    --pad-width: 45px;
+    /* Narrower y-axis maximizes the signal plot; the freed width flows into the
+       plot's 1fr column automatically. --pad-width reserves room on the right so
+       the last time-division label no longer overlaps the display. */
+    --y-axis-width: 60px;
+    /* Just wide enough to hold the right half of the last x-axis label. */
+    --pad-width: 34px;
 
     body {
     background-color: rgb(0.1, 0.1, 0.1);
@@ -313,7 +331,7 @@
 
 .Oscilloscope_Canvas .scope_header {
     display: grid;
-    grid-template-columns: var(--y-axis-width) minmax(0, 1fr);
+    grid-template-columns: var(--y-axis-width) minmax(0, 1fr) var(--pad-width);
     width: 100%;
     height: 22px;
     align-items: center;
@@ -325,7 +343,7 @@
 
 .Oscilloscope_Canvas .scope_panel {
     display: grid;
-    grid-template-columns: var(--y-axis-width) minmax(0, 1fr);
+    grid-template-columns: var(--y-axis-width) minmax(0, 1fr) var(--pad-width);
     align-items: start;
     width: 100%;
     min-width: 0;
@@ -382,12 +400,12 @@
 
 .Oscilloscope_Canvas .y_labels_ch1 {
     color: #ffff00;
-    text-align: left;
+    text-align: center;
 }
 
 .Oscilloscope_Canvas .y_labels_ch2 {
     color: #00cec8;
-    text-align: right;
+    text-align: center;
 }
 
 .Oscilloscope_Canvas .plot_column {
@@ -534,6 +552,41 @@
 
 .Oscilloscope_Canvas .trigger_position_marker.visible {
     display: block;
+    pointer-events: auto;
+    cursor: ew-resize;
+    touch-action: none;
+}
+
+/* Invisible wider hit area so the thin dashed line is easy to grab/drag. */
+.Oscilloscope_Canvas .trigger_position_marker.visible::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -9px;
+    width: 18px;
+}
+
+/* Handle knob at the top for grab affordance. */
+.Oscilloscope_Canvas .trigger_position_marker.visible::after {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: 4px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ff9b21;
+    border: 1px solid #2b2b2b;
+    box-shadow: 0 0 4px rgba(255, 155, 33, 0.6);
+}
+
+.Oscilloscope_Canvas .trigger_position_marker.dragging {
+    border-left-color: #ffcc7a;
+}
+
+.Oscilloscope_Canvas .trigger_position_marker.dragging::after {
+    background: #ffcc7a;
 }
 
 .Oscilloscope_Canvas .grid_canvas {
