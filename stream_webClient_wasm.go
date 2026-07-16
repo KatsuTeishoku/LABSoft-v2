@@ -4,17 +4,7 @@
 // To build and compile (Power Shell)
 // $env:GOOS="js"
 // $env:GOARCH="wasm"
-// go build -o stream_webClient.wasm
-
-// Build and Compile CMD
-// CMD
-// F:
-// cd F:\Lenovo Slim 5i Pro - Jhaycee\USC MS CPE-A1\LABSoft\[WebGL]\websocket\test
-// set GOOS=js
-// set GOARCH=wasm
 // go build -o stream_webClient.wasm stream_webClient_wasm.go
-
-// cd C:\Users\eisse\OneDrive\Desktop\USC\USC MS CPE-A1\LABSoft\[WebGL]\websocket\test
 
 package main
 
@@ -27,23 +17,38 @@ import (
 const (
 	dataMagic   = 0x41444353 // 'ADCS'
 	ctrlMagic   = 0x41444343 // 'ADCC'
+	trailerMagic = 0x41444354 // 'ADCT'
 	ctrlVersion = 1
 
 	ctrlStart = 1
 	ctrlStop  = 2
 	ctrlSet   = 3
+	ctrlRtt   = 4
 
-	adcVref = 5.0
-	adcMax  = 4096
+	ctrlStatusOpcode = 5
+
+	ctrlFlagDMA     = 0x2
+	ctrlFlagWantACK = 0x8
+
+	statusFrameSize  = 48
+	trailerFrameSize = 32
 )
 
 var (
-	ws      js.Value
-	onOpen  js.Func
-	onMsg   js.Func
-	onErr   js.Func
-	onClose js.Func
+	ws                 js.Value
+	onOpen             js.Func
+	onMsg              js.Func
+	onErr              js.Func
+	onClose            js.Func
+	pingProbeFn        js.Func
+	lastCtrlSentMs     float64
+	pendingPingMs      float64
+	lastLivePingMs     float64
+	currentSampleRate  uint32
+	currentSampleCount uint32
 )
+
+const defaultPingIntervalMs = 2000
 
 func main() {
 	wsURL := getStringConfig("LABSOFT_WS_URL", "ws://lab2pi0host.local:8080/ws")
@@ -53,6 +58,8 @@ func main() {
 	if rateOverride := getUint32Config("LABSOFT_SAMPLE_RATE", 0); rateOverride > 0 {
 		sampleRate = rateOverride
 	}
+	currentSampleRate = sampleRate
+	currentSampleCount = sampleCount
 
 	logf("LabSoft WASM: ws=%s sampleCount=%d sampleRate=%d", wsURL, sampleCount, sampleRate)
 
@@ -60,8 +67,11 @@ func main() {
 	ws.Set("binaryType", "arraybuffer")
 
 	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		_ = sendCtrl(ctrlSet, sampleRate, sampleCount, 0)
+		flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
+		markCtrlSent()
+		_ = sendCtrl(ctrlSet, sampleRate, sampleCount, flags)
 		_ = sendCtrl(ctrlStart, 0, 0, 0)
+		startPingLoop()
 		return nil
 	})
 	onMsg = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -72,11 +82,7 @@ func main() {
 		if data.IsNull() || data.IsUndefined() {
 			return nil
 		}
-
-		ingest := js.Global().Get("ingestWebSocketFrame")
-		if ingest.Type() == js.TypeFunction {
-			ingest.Invoke(data)
-		}
+		routeWebSocketMessage(data)
 		return nil
 	})
 	onErr = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -93,11 +99,6 @@ func main() {
 	ws.Set("onerror", onErr)
 	ws.Set("onclose", onClose)
 
-	// Live acquisition control from the UI, so changing Samples / Sampling Rate
-	// re-sends ctrlSet without reloading the page.
-	//   LABSOFT_setAcquisition(sampleRate, sampleCount) -> bool
-	// A sampleRate of 0 stops the stream (ctrlStop); otherwise it re-sends
-	// ctrlSet followed by ctrlStart.
 	js.Global().Set("LABSOFT_setAcquisition", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		if len(args) < 2 {
 			return false
@@ -105,7 +106,6 @@ func main() {
 		if ws.IsUndefined() || ws.IsNull() {
 			return false
 		}
-		// WebSocket.OPEN == 1
 		if ws.Get("readyState").Int() != 1 {
 			return false
 		}
@@ -113,14 +113,183 @@ func main() {
 		count := uint32(args[1].Int())
 		if rate == 0 || count == 0 {
 			_ = sendCtrl(ctrlStop, 0, 0, 0)
+			currentSampleRate = 0
+			currentSampleCount = 0
 			return true
 		}
-		_ = sendCtrl(ctrlSet, rate, count, 0)
+		currentSampleRate = rate
+		currentSampleCount = count
+		flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
+		markCtrlSent()
+		_ = sendCtrl(ctrlSet, rate, count, flags)
 		_ = sendCtrl(ctrlStart, 0, 0, 0)
 		return true
 	}))
 
+	js.Global().Set("LABSOFT_sendPing", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		sendPingProbe()
+		return true
+	}))
+
 	select {}
+}
+
+func startPingLoop() {
+	intervalMs := getUint32Config("LABSOFT_PING_INTERVAL_MS", defaultPingIntervalMs)
+	if intervalMs < 500 {
+		intervalMs = defaultPingIntervalMs
+	}
+	if !pingProbeFn.IsUndefined() {
+		return
+	}
+	pingProbeFn = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		sendPingProbe()
+		return nil
+	})
+	js.Global().Call("setInterval", pingProbeFn, intervalMs)
+	sendPingProbe()
+}
+
+func sendPingProbe() {
+	if ws.IsUndefined() || ws.IsNull() {
+		return
+	}
+	if ws.Get("readyState").Int() != 1 {
+		return
+	}
+	if currentSampleRate == 0 || currentSampleCount == 0 {
+		return
+	}
+	pendingPingMs = performanceNowMs()
+	_ = sendCtrl(ctrlSet, currentSampleRate, currentSampleCount, ctrlFlagWantACK)
+}
+
+func reportLivePing(rttMs float64, live bool) {
+	if rttMs > 0 {
+		lastLivePingMs = rttMs
+		rtt10k := uint32(rttMs*10000 + 0.5)
+		_ = sendCtrl(ctrlRtt, rtt10k, 0, 0)
+	}
+	ping := js.Global().Get("Object").New()
+	ping.Set("rttMs", rttMs)
+	ping.Set("live", live)
+	if lastLivePingMs > 0 && rttMs <= 0 {
+		ping.Set("rttMs", lastLivePingMs)
+		ping.Set("live", false)
+	}
+	ingest := js.Global().Get("ingestLivePing")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(ping)
+	}
+}
+
+func routeWebSocketMessage(data js.Value) {
+	buf := arrayBufferToBytes(data)
+	if len(buf) < 4 {
+		return
+	}
+
+	magic := binary.BigEndian.Uint32(buf[0:4])
+	switch magic {
+	case ctrlMagic:
+		if len(buf) >= statusFrameSize {
+			opcode := binary.BigEndian.Uint16(buf[6:8])
+			if opcode == ctrlStatusOpcode {
+				emitServerStatus(buf)
+				return
+			}
+		}
+	case dataMagic:
+		if len(buf) < 16 {
+			return
+		}
+		count := binary.BigEndian.Uint32(buf[8:12])
+		samplesEnd := 16 + int(count)*4
+		if len(buf) >= samplesEnd+trailerFrameSize {
+			trailerOff := samplesEnd
+			if binary.BigEndian.Uint32(buf[trailerOff:trailerOff+4]) == trailerMagic {
+				emitPacketMetrics(buf, trailerOff)
+			}
+		}
+		invokeIngestFrame(data)
+	default:
+		// Ignore unknown magics safely.
+	}
+}
+
+func emitServerStatus(buf []byte) {
+	nowMs := performanceNowMs()
+	rttMs := 0.0
+	if pendingPingMs > 0 && nowMs >= pendingPingMs {
+		rttMs = nowMs - pendingPingMs
+		pendingPingMs = 0
+	} else if lastCtrlSentMs > 0 && nowMs >= lastCtrlSentMs {
+		rttMs = nowMs - lastCtrlSentMs
+	}
+
+	status := js.Global().Get("Object").New()
+	status.Set("appliedRate", binary.BigEndian.Uint32(buf[8:12]))
+	status.Set("appliedCount", binary.BigEndian.Uint32(buf[12:16]))
+	status.Set("flags", binary.BigEndian.Uint32(buf[16:20]))
+	status.Set("seq", binary.BigEndian.Uint32(buf[20:24]))
+	status.Set("drops", binary.BigEndian.Uint32(buf[24:28]))
+	status.Set("overruns", binary.BigEndian.Uint32(buf[28:32]))
+	status.Set("vrefMv", binary.BigEndian.Uint32(buf[32:36]))
+	status.Set("maxRate", binary.BigEndian.Uint32(buf[36:40]))
+	status.Set("maxSamps", binary.BigEndian.Uint32(buf[40:44]))
+	status.Set("features", binary.BigEndian.Uint32(buf[44:48]))
+	status.Set("rttMs", rttMs)
+
+	ingest := js.Global().Get("ingestServerStatus")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(status)
+	}
+	reportLivePing(rttMs, rttMs > 0)
+}
+
+func emitPacketMetrics(buf []byte, trailerOff int) {
+	metrics := js.Global().Get("Object").New()
+	metrics.Set("seq", binary.BigEndian.Uint32(buf[trailerOff+4:trailerOff+8]))
+	metrics.Set("drops", binary.BigEndian.Uint32(buf[trailerOff+8:trailerOff+12]))
+	metrics.Set("overruns", binary.BigEndian.Uint32(buf[trailerOff+12:trailerOff+16]))
+	metrics.Set("flags", binary.BigEndian.Uint32(buf[trailerOff+16:trailerOff+20]))
+	metrics.Set("periodNs", binary.BigEndian.Uint32(buf[trailerOff+20:trailerOff+24]))
+	metrics.Set("vrefMv", binary.BigEndian.Uint32(buf[trailerOff+24:trailerOff+28]))
+
+	ingest := js.Global().Get("ingestPacketMetrics")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(metrics)
+	}
+}
+
+func invokeIngestFrame(data js.Value) {
+	ingest := js.Global().Get("ingestWebSocketFrame")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(data)
+	}
+}
+
+func arrayBufferToBytes(data js.Value) []byte {
+	u8 := js.Global().Get("Uint8Array").New(data)
+	n := u8.Get("byteLength").Int()
+	if n <= 0 {
+		return nil
+	}
+	buf := make([]byte, n)
+	js.CopyBytesToGo(buf, u8)
+	return buf
+}
+
+func markCtrlSent() {
+	lastCtrlSentMs = performanceNowMs()
+}
+
+func performanceNowMs() float64 {
+	perf := js.Global().Get("performance")
+	if perf.IsUndefined() || perf.IsNull() {
+		return 0
+	}
+	return perf.Call("now").Float()
 }
 
 func sendCtrl(opcode uint16, sampleRate, sampleCount, flags uint32) error {
