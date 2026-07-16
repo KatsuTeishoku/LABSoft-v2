@@ -296,6 +296,29 @@ body {
     border: 1px solid var(--ui-border);
     border-radius: 12px;
     text-align: center;
+    box-sizing: border-box;
+    padding: 6px;
+    min-width: 0;
+}
+
+.Trigger_Buttons .trigger_controls_grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    min-width: 0;
+}
+
+.Trigger_Buttons .trigger_controls_grid > div {
+    min-width: 0;
+}
+
+.Trigger_Buttons select,
+.Trigger_Buttons .scope_field {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin: 2px 0;
 }
 
 /* Align and compact the headers (Channel 1, Channel 2, etc.) */
@@ -688,6 +711,40 @@ body {
     color: #ffcc7a;
 }
 
+.scope_frame .trigger_level_marker.triangle-only.fixed {
+    pointer-events: none;
+    cursor: default;
+    touch-action: auto;
+}
+
+.scope_frame .trigger_level_marker.triangle-only.fixed::before {
+    display: none;
+}
+
+.scope_frame .trigger_level_marker.triangle-only {
+    border-top: none;
+    pointer-events: auto;
+    cursor: ns-resize;
+    touch-action: none;
+    z-index: 5;
+}
+
+.scope_frame .trigger_level_marker.triangle-only::before {
+    left: auto;
+    right: 0;
+    width: 36px;
+    height: 32px;
+    top: -16px;
+}
+
+.scope_frame .trigger_level_marker.triangle-only::after {
+    pointer-events: auto;
+}
+
+.scope_frame .trigger_level_marker.triangle-only.dragging::after {
+    background: #ffcc7a;
+}
+
 .scope_frame .trigger_level_marker {
     position: absolute;
     left: 0;
@@ -730,6 +787,24 @@ body {
 
 .scope_frame .trigger_level_marker.dragging::after {
     background: #ffcc7a;
+}
+
+.scope_frame .trigger_position_marker.triangle-only {
+    border-left: none;
+}
+
+.scope_frame .trigger_position_marker.triangle-only::before {
+    top: 0;
+    bottom: auto;
+    height: 24px;
+}
+
+.scope_frame .trigger_position_marker.triangle-only.dragging::after {
+    background: #ffcc7a;
+}
+
+.scope_frame .trigger_position_marker.triangle-only::after {
+    display: none;
 }
 
 .scope_frame .trigger_position_marker {
@@ -796,6 +871,7 @@ body {
     height: 100%;
     display: block;
     z-index: 2;
+    pointer-events: none;
 }
 
 .scope_frame .grid_overlay {
