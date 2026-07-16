@@ -9,10 +9,15 @@
 // sudo ./rpi_adc_stream -b (buffer info)
 // sudo ./rpi_adc_stream_web -c -b (continuous + buffer info)
 
-// libwebsockets (-G # = set target frame #, -O = WebServer print)
-// sudo ./rpi_adc_stream_web -W -N 2000 -R 200000
-// sudo ./rpi_adc_stream_web -W -N 4000 -R 200000
+// libwebsockets (-G # = target UI fps, -O = print, -D = DMA, single-SPI is default)
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -O
 // sudo ./rpi_adc_stream_web -W -N 2000 -G 15 -O
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 60000 -D -O
+//
+// Wire protocol (backward compatible with LABSoft ADCS/ADCC v1):
+//   Data:  [WS_DATA_HDR 16B][samples N*4B][optional WS_DATA_TRAILER 32B]
+//   Ctrl:  WS_CTRL_FRAME 20B  (START/STOP/SET/RTT from client)
+//   Status: WS_STATUS_FRAME (ADCC opcode STATUS) server -> client ACK/hello
 
 
 #include <stdint.h>
@@ -32,7 +37,7 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.20"
+#define VERSION "0.30"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define MAX_SAMPLE_RATE 200000  // Max sample rate - 200 kHz
@@ -148,11 +153,24 @@ int fifo_fd;
 #define FMT_USEC        1
 
 // WebSocket streaming
-#define WS_DATA_MAGIC         0x41444353u  // 'ADCS'
-#define WS_CTRL_MAGIC         0x41444343u  // 'ADCC'
-#define WS_CTRL_VERSION       1
+#define WS_DATA_MAGIC           0x41444353u  // 'ADCS'
+#define WS_TRAILER_MAGIC        0x41444354u  // 'ADCT'
+#define WS_CTRL_MAGIC           0x41444343u  // 'ADCC'
+#define WS_CTRL_VERSION         1
 #define WS_CTRL_FLAG_CONTINUOUS 0x1u
-#define WS_PING_INTERVAL_US 1000000u
+#define WS_CTRL_FLAG_DMA        0x2u   // client requests DMA capture
+#define WS_CTRL_FLAG_SINGLE     0x4u   // client requests single-sample SPI
+#define WS_CTRL_FLAG_WANT_ACK   0x8u   // client wants STATUS after SET
+#define WS_FEAT_TRAILER         0x1u
+#define WS_FEAT_RING            0x2u
+#define WS_FEAT_STATUS          0x4u
+#define WS_FEAT_SINGLE_DEFAULT  0x8u
+#define WS_STATUS_FLAG_DMA      0x2u
+#define WS_STATUS_FLAG_SINGLE   0x4u
+#define WS_PING_INTERVAL_US     1000000u
+#define WS_RING_SLOTS           4
+#define WS_SERVICE_TIMEOUT_MS   10
+#define WS_VREF_MV              ((uint32_t)(ADC_VREF * 1000.0 + 0.5))
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -160,6 +178,18 @@ typedef struct __attribute__((packed)) {
     uint32_t sample_count;
     uint32_t t0_us;
 } WS_DATA_HDR;
+
+/* Optional trailer after samples. Old clients ignore bytes past N*4. */
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t drops;
+    uint32_t overruns;
+    uint32_t flags;
+    uint32_t period_ns;
+    uint32_t vref_mv;
+    uint32_t reserved;
+} WS_DATA_TRAILER;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -170,18 +200,30 @@ typedef struct __attribute__((packed)) {
     uint32_t flags;
 } WS_CTRL_FRAME;
 
+typedef struct __attribute__((packed)) {
+    WS_CTRL_FRAME base;
+    uint32_t seq;
+    uint32_t drops;
+    uint32_t overruns;
+    uint32_t vref_mv;
+    uint32_t max_rate;
+    uint32_t max_samps;
+    uint32_t features;
+} WS_STATUS_FRAME;
+
 enum {
     WS_CTRL_START = 1,
     WS_CTRL_STOP = 2,
     WS_CTRL_SET = 3,
-    WS_CTRL_RTT = 4
+    WS_CTRL_RTT = 4,
+    WS_CTRL_STATUS = 5
 };
 
-#define WS_MAX_PAYLOAD (sizeof(WS_DATA_HDR) + (MAX_SAMPS * sizeof(uint32_t)))
+#define WS_MAX_PAYLOAD (sizeof(WS_DATA_HDR) + (MAX_SAMPS * sizeof(uint32_t)) + sizeof(WS_DATA_TRAILER))
 
 // Command-line variables
 int in_chans=1, sample_count=0, sample_rate=SAMPLE_RATE;
-int data_format, testmode, verbose, lockstep, continuous, show_buffer_info;  // Add 'show_buffer_info'
+int data_format, testmode, verbose, lockstep, continuous, show_buffer_info;
 uint32_t pwm_range, samp_total, overrun_total, fifo_size;
 char *fifo_name;
 int websocket_enabled;
@@ -192,20 +234,28 @@ int ws_target_fps_set;
 int sample_rate_set;
 int ws_single;
 int ws_force_dma;
+int ws_force_single;
 
 typedef struct {
     uint32_t last_seq;
     uint64_t last_ping_us;
     int ping_in_flight;
+    int need_status;
 } WS_CLIENT_STATE;
+
+typedef struct {
+    uint8_t data[WS_MAX_PAYLOAD];
+    size_t len;
+    uint32_t seq;
+} WS_RING_SLOT;
 
 static struct lws_context *ws_ctx;
 static pthread_t ws_thread;
 static volatile int ws_running;
 static pthread_mutex_t ws_mu = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t ws_latest_buf[WS_MAX_PAYLOAD];
-static size_t ws_latest_len;
-static uint32_t ws_latest_seq;
+static WS_RING_SLOT ws_ring[WS_RING_SLOTS];
+static uint32_t ws_publish_seq;
+static uint32_t ws_drop_total;
 
 static pthread_mutex_t ws_ctrl_mu = PTHREAD_MUTEX_INITIALIZER;
 static int ws_streaming;
@@ -215,12 +265,14 @@ static uint32_t ws_next_sample_count;
 static uint32_t ws_next_flags;
 static uint32_t ws_last_rtt_1e4_ms;
 static uint32_t ws_exec_times[MAX_SAMPS];
+static int ws_mode_pending;
+static int ws_next_single;
 
 void terminate(int sig);
 void map_devices(void);
 void get_uncached_mem(MEM_MAP *mp, int size);
 int adc_get_sample(int chan);
-void adc_get_dual_sample(uint16_t *adc1_val, uint16_t *adc2_val);  // Add this line
+void adc_get_dual_sample(uint16_t *adc1_val, uint16_t *adc2_val);
 float test_pwm_frequency(MEM_MAP *mp);
 float test_spi_frequency(MEM_MAP *mp);
 void adc_dma_init(MEM_MAP *mp, int ns, int single);
@@ -243,12 +295,14 @@ void spi_cs(int set);
 void spi_xfer(uint8_t *txd, uint8_t *rxd, int len);
 void spi_disable(void);
 void disp_spi(void);
-void disp_buffer_info(int nsamp);  // Add this declaration
+void disp_buffer_info(int nsamp);
 int ws_start(int port);
 void ws_stop(void);
 void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, uint32_t rate);
 static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags);
 static void ws_set_streaming(int on);
+static void ws_fill_status(WS_STATUS_FRAME *st);
+static int ws_ring_find(uint32_t seq, const WS_RING_SLOT **out);
 
 static void format_timestamp(char *buf, size_t len)
 {
@@ -349,6 +403,16 @@ static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags)
     if (count > 0)
         ws_next_sample_count = count;
     ws_next_flags = flags;
+    if (flags & WS_CTRL_FLAG_SINGLE)
+    {
+        ws_next_single = 1;
+        ws_mode_pending = 1;
+    }
+    else if (flags & WS_CTRL_FLAG_DMA)
+    {
+        ws_next_single = 0;
+        ws_mode_pending = 1;
+    }
     ws_ctrl_pending = 1;
     pthread_mutex_unlock(&ws_ctrl_mu);
 }
@@ -360,7 +424,52 @@ static void ws_set_streaming(int on)
     pthread_mutex_unlock(&ws_ctrl_mu);
 }
 
-static void ws_handle_control_frame(const uint8_t *data, size_t len)
+static void ws_fill_status(WS_STATUS_FRAME *st)
+{
+    uint32_t flags = 0;
+
+    memset(st, 0, sizeof(*st));
+    st->base.magic = htonl(WS_CTRL_MAGIC);
+    st->base.version = htons(WS_CTRL_VERSION);
+    st->base.opcode = htons(WS_CTRL_STATUS);
+    st->base.sample_rate = htonl((uint32_t)sample_rate);
+    st->base.sample_count = htonl((uint32_t)sample_count);
+    if (continuous)
+        flags |= WS_CTRL_FLAG_CONTINUOUS;
+    if (ws_single)
+        flags |= WS_STATUS_FLAG_SINGLE;
+    else
+        flags |= WS_STATUS_FLAG_DMA;
+    st->base.flags = htonl(flags);
+
+    pthread_mutex_lock(&ws_mu);
+    st->seq = htonl(ws_publish_seq);
+    st->drops = htonl(ws_drop_total);
+    pthread_mutex_unlock(&ws_mu);
+    st->overruns = htonl(overrun_total);
+    st->vref_mv = htonl(WS_VREF_MV);
+    st->max_rate = htonl(MAX_SAMPLE_RATE);
+    st->max_samps = htonl(MAX_SAMPS);
+    st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS | WS_FEAT_SINGLE_DEFAULT);
+}
+
+static int ws_ring_find(uint32_t seq, const WS_RING_SLOT **out)
+{
+    uint32_t i;
+
+    for (i = 0; i < WS_RING_SLOTS; i++)
+    {
+        if (ws_ring[i].seq == seq && ws_ring[i].len > 0)
+        {
+            *out = &ws_ring[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ws_handle_control_frame(struct lws *wsi, WS_CLIENT_STATE *ps,
+                                    const uint8_t *data, size_t len)
 {
     WS_CTRL_FRAME f;
     uint32_t magic, rate, count, flags;
@@ -384,12 +493,21 @@ static void ws_handle_control_frame(const uint8_t *data, size_t len)
     {
         case WS_CTRL_START:
             ws_set_streaming(1);
+            if (ps)
+                ps->need_status = 1;
+            lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_STOP:
             ws_set_streaming(0);
+            if (ps)
+                ps->need_status = 1;
+            lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_SET:
             ws_request_settings(rate, count, flags);
+            if (ps)
+                ps->need_status = 1;
+            lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_RTT:
             pthread_mutex_lock(&ws_ctrl_mu);
@@ -414,8 +532,14 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
                 ps->last_seq = 0;
                 ps->last_ping_us = 0;
                 ps->ping_in_flight = 0;
+                ps->need_status = 1;
             }
+            lws_set_timer_usecs(wsi, WS_PING_INTERVAL_US);
             lws_callback_on_writable(wsi);
+            break;
+        case LWS_CALLBACK_TIMER:
+            lws_callback_on_writable(wsi);
+            lws_set_timer_usecs(wsi, WS_PING_INTERVAL_US);
             break;
         case LWS_CALLBACK_RECEIVE_PONG:
             if (ps && ps->ping_in_flight && ps->last_ping_us)
@@ -434,7 +558,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             break;
         case LWS_CALLBACK_RECEIVE:
             if (lws_frame_is_binary(wsi))
-                ws_handle_control_frame((const uint8_t *)in, len);
+                ws_handle_control_frame(wsi, ps, (const uint8_t *)in, len);
             break;
         case LWS_CALLBACK_SERVER_WRITEABLE:
         {
@@ -442,24 +566,76 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             uint8_t ping_buf[LWS_PRE + 1];
             size_t n = 0;
             uint32_t seq = 0;
+            int sent = 0;
 
-            pthread_mutex_lock(&ws_mu);
-            if (ws_latest_len > 0 && ps && ps->last_seq != ws_latest_seq)
+            if (ps && ps->need_status)
             {
-                memcpy(&buf[LWS_PRE], ws_latest_buf, ws_latest_len);
-                n = ws_latest_len;
-                seq = ws_latest_seq;
-            }
-            pthread_mutex_unlock(&ws_mu);
-
-            if (n)
-            {
-                if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_BINARY) < 0)
+                WS_STATUS_FRAME st;
+                ws_fill_status(&st);
+                memcpy(&buf[LWS_PRE], &st, sizeof(st));
+                if (lws_write(wsi, &buf[LWS_PRE], sizeof(st), LWS_WRITE_BINARY) < 0)
                     return -1;
-                if (ps)
-                    ps->last_seq = seq;
+                ps->need_status = 0;
+                sent = 1;
             }
-            else if (ps)
+
+            if (!sent)
+            {
+                pthread_mutex_lock(&ws_mu);
+                if (ps && ws_publish_seq > 0)
+                {
+                    uint32_t latest = ws_publish_seq;
+                    uint32_t lag = latest - ps->last_seq;
+                    const WS_RING_SLOT *slot = NULL;
+                    int have = 0;
+
+                    if (ps->last_seq == 0)
+                    {
+                        /* First frame: jump to latest (live scope). */
+                        have = ws_ring_find(latest, &slot);
+                        seq = latest;
+                    }
+                    else if (lag == 0)
+                    {
+                        have = 0;
+                    }
+                    else if (lag <= WS_RING_SLOTS)
+                    {
+                        /* Short stall: deliver next in-order frame. */
+                        have = ws_ring_find(ps->last_seq + 1, &slot);
+                        seq = ps->last_seq + 1;
+                        if (!have)
+                        {
+                            have = ws_ring_find(latest, &slot);
+                            seq = latest;
+                        }
+                    }
+                    else
+                    {
+                        /* Too far behind: jump to latest (avoid stale backlog). */
+                        have = ws_ring_find(latest, &slot);
+                        seq = latest;
+                    }
+
+                    if (have && slot)
+                    {
+                        memcpy(&buf[LWS_PRE], slot->data, slot->len);
+                        n = slot->len;
+                    }
+                }
+                pthread_mutex_unlock(&ws_mu);
+
+                if (n)
+                {
+                    if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_BINARY) < 0)
+                        return -1;
+                    if (ps)
+                        ps->last_seq = seq;
+                    sent = 1;
+                }
+            }
+
+            if (!sent && ps)
             {
                 uint64_t now_us = ws_now_us();
 
@@ -473,7 +649,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
                     ps->ping_in_flight = 1;
                 }
             }
-            lws_callback_on_writable(wsi);
+
+            /* Re-arm only while there is queued work (avoids busy-spin). */
+            if (ps && (ps->need_status || (ws_publish_seq > ps->last_seq)))
+                lws_callback_on_writable(wsi);
             break;
         }
         default:
@@ -483,7 +662,12 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 }
 
 static const struct lws_protocols ws_protocols[] = {
-    { "adc-stream", ws_callback, sizeof(WS_CLIENT_STATE), 0 },
+    {
+        "adc-stream",
+        ws_callback,
+        sizeof(WS_CLIENT_STATE),
+        WS_MAX_PAYLOAD
+    },
     { NULL, NULL, 0, 0 }
 };
 
@@ -491,7 +675,7 @@ static void *ws_service_loop(void *arg)
 {
     (void)arg;
     while (ws_running)
-        lws_service(ws_ctx, 50);
+        lws_service(ws_ctx, WS_SERVICE_TIMEOUT_MS);
     return NULL;
 }
 
@@ -502,7 +686,7 @@ int ws_start(int port)
     memset(&info, 0, sizeof(info));
     info.port = port;
     info.protocols = ws_protocols;
-    info.pt_serv_buf_size = WS_MAX_PAYLOAD;
+    info.pt_serv_buf_size = LWS_PRE + WS_MAX_PAYLOAD;
     info.gid = -1;
     info.uid = -1;
 
@@ -534,10 +718,23 @@ void ws_stop(void)
 void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, uint32_t rate)
 {
     WS_DATA_HDR hdr;
+    WS_DATA_TRAILER tr;
+    WS_RING_SLOT *slot;
     uint32_t i;
+    uint32_t period_ns;
+    uint32_t flags = 0;
+    size_t off;
 
     if (count > MAX_SAMPS)
         count = MAX_SAMPS;
+
+    period_ns = (rate > 0) ? (uint32_t)(1000000000ull / rate) : 0;
+    if (ws_single)
+        flags |= WS_STATUS_FLAG_SINGLE;
+    else
+        flags |= WS_STATUS_FLAG_DMA;
+    if (continuous)
+        flags |= WS_CTRL_FLAG_CONTINUOUS;
 
     hdr.magic = htonl(WS_DATA_MAGIC);
     hdr.sample_rate = htonl(rate);
@@ -545,14 +742,37 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     hdr.t0_us = htonl(t0_us);
 
     pthread_mutex_lock(&ws_mu);
-    memcpy(ws_latest_buf, &hdr, sizeof(hdr));
+    ws_publish_seq++;
+    slot = &ws_ring[(ws_publish_seq - 1) % WS_RING_SLOTS];
+
+    /* If overwriting a slot that some clients may not have read, count a drop. */
+    if (slot->len > 0 && slot->seq != 0 &&
+        ws_publish_seq > WS_RING_SLOTS &&
+        slot->seq <= ws_publish_seq - WS_RING_SLOTS)
+        ws_drop_total++;
+
+    memcpy(slot->data, &hdr, sizeof(hdr));
+    off = sizeof(hdr);
     for (i = 0; i < count; i++)
     {
         uint32_t w = htonl(samples[i]);
-        memcpy(ws_latest_buf + sizeof(hdr) + i * sizeof(uint32_t), &w, sizeof(uint32_t));
+        memcpy(slot->data + off, &w, sizeof(uint32_t));
+        off += sizeof(uint32_t);
     }
-    ws_latest_len = sizeof(hdr) + count * sizeof(uint32_t);
-    ws_latest_seq++;
+
+    tr.magic = htonl(WS_TRAILER_MAGIC);
+    tr.seq = htonl(ws_publish_seq);
+    tr.drops = htonl(ws_drop_total);
+    tr.overruns = htonl(overrun_total);
+    tr.flags = htonl(flags);
+    tr.period_ns = htonl(period_ns);
+    tr.vref_mv = htonl(WS_VREF_MV);
+    tr.reserved = htonl(0);
+    memcpy(slot->data + off, &tr, sizeof(tr));
+    off += sizeof(tr);
+
+    slot->len = off;
+    slot->seq = ws_publish_seq;
     pthread_mutex_unlock(&ws_mu);
 
     if (ws_ctx)
@@ -629,7 +849,7 @@ int main(int argc, char *argv[])
                     ws_target_fps_set = 1;
                 }
                 break;
-            case 'D':                   // -D: force DMA mode for websocket
+            case 'D':                   // -D: force DMA capture mode
                 ws_force_dma = 1;
                 break;
             case 'P':                   // -P: websocket port
@@ -638,7 +858,8 @@ int main(int argc, char *argv[])
                 else
                     websocket_port = atoi(argv[++args]);
                 break;
-            case 'U':                   // -U: websocket single-sample batch mode
+            case 'U':                   // -U: force single-sample SPI (default for -W)
+                ws_force_single = 1;
                 ws_single = 1;
                 break;
             case 'O':                   // -O: print websocket stream to stdout
@@ -699,13 +920,19 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Error: failed to start websocket server\n");
             terminate(0);
         }
-        printf("WebSocket server on port %d path /ws\n", websocket_port);
+        printf("WebSocket server on port %d (subprotocol adc-stream)\n", websocket_port);
+        printf("Capture mode: %s | ring=%u | trailer=ADCT | status=ACK\n",
+               ws_force_dma ? "DMA (-D)" : "single-SPI (default)",
+               WS_RING_SLOTS);
 
         ws_set_streaming(1);
         ws_request_settings(sample_rate, sample_count,
                             continuous ? WS_CTRL_FLAG_CONTINUOUS : 0);
 
-        if (!ws_force_dma)
+        /* Single-sample SPI is default (proven on dual ADS7883); -D enables DMA. */
+        if (ws_force_dma)
+            ws_single = 0;
+        else
             ws_single = 1;
 
         while (1)
@@ -713,6 +940,8 @@ int main(int argc, char *argv[])
             int need_restart = 0;
             int streaming = 0;
             uint32_t next_rate = 0, next_count = 0, next_flags = 0;
+            int mode_pending = 0;
+            int next_single = 0;
 
             pthread_mutex_lock(&ws_ctrl_mu);
             if (ws_ctrl_pending)
@@ -721,6 +950,13 @@ int main(int argc, char *argv[])
                 next_count = ws_next_sample_count;
                 next_flags = ws_next_flags;
                 ws_ctrl_pending = 0;
+                need_restart = 1;
+            }
+            if (ws_mode_pending)
+            {
+                mode_pending = 1;
+                next_single = ws_next_single;
+                ws_mode_pending = 0;
                 need_restart = 1;
             }
             streaming = ws_streaming;
@@ -733,6 +969,9 @@ int main(int argc, char *argv[])
                 if (next_count > 0)
                     sample_count = next_count;
                 continuous = (next_flags & WS_CTRL_FLAG_CONTINUOUS) ? 1 : 0;
+                if (mode_pending && !ws_force_single && !ws_force_dma)
+                    ws_single = next_single;
+                pwm_range = (PWM_FREQ * 2) / sample_rate;
             }
 
             if (streaming)
@@ -749,6 +988,10 @@ int main(int argc, char *argv[])
                     }
                     ws_active = 1;
                     usec_start = 0;
+                    printf("WS stream: N=%d R=%d mode=%s fps~%.1f\n",
+                           sample_count, sample_rate,
+                           ws_single ? "single" : "DMA",
+                           (sample_count > 0) ? (double)sample_rate / sample_count : 0.0);
                 }
                 if (ws_single)
                     adc_stream_ws_single(sample_count);
