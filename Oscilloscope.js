@@ -333,6 +333,9 @@ function syncRunPanelModeToTrigger() {
   if (!runControls.modeInput || !triggerControls.mode) {
     return;
   }
+  if (triggerControls.mode.value === "None") {
+    return;
+  }
   const runMode = runControls.modeInput.value;
   if (runMode === "Auto" || runMode === "Normal" || runMode === "Single") {
     triggerControls.mode.value = runMode;
@@ -387,16 +390,17 @@ function stopAcquisitionStream(statusText) {
 }
 
 function armSingleCapture() {
+  const triggerWasNone = isNoneTriggerMode();
   if (runControls.modeInput) {
     runControls.modeInput.value = "Single";
   }
-  if (triggerControls.mode) {
+  if (triggerControls.mode && !triggerWasNone) {
     triggerControls.mode.value = "Single";
   }
-  runState.singleArmed = true;
   resetTriggerState();
   startAcquisitionStream();
-  setTriggerStatus("Single armed");
+  runState.singleArmed = true;
+  setTriggerStatus(triggerWasNone ? "Single run" : "Single armed");
   updateRunButtonUi();
 }
 
@@ -404,6 +408,11 @@ function setupRunControls() {
   // Keep Trigger_Mode as authored in HTML (default None); do not overwrite from
   // the Run panel's Repeated/Screen/Record selector on first load.
   syncTriggerModeToRunPanel();
+  if (isNoneTriggerMode()) {
+    resetNoneTriggerViewAnchor();
+    applyNoneFixedTriggerLevel();
+  }
+  syncNoneTriggerUi();
   updateTriggerOverlay();
 
   if (runControls.runButton) {
@@ -483,24 +492,177 @@ function saveAcquisitionSettings() {
   }
 }
 
-// Rolling frames-per-second counter for the incoming waveform frames.
-let fpsFrameCount = 0;
-let fpsLastSampleTime = 0;
-let fpsValue = 0;
-function recordFrameForFps() {
-  fpsFrameCount += 1;
-  const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
-  if (fpsLastSampleTime === 0) {
-    fpsLastSampleTime = now;
+// Rolling ingest/display FPS counters.
+let ingestFpsCount = 0;
+let ingestFpsLastSampleTime = 0;
+let ingestFpsValue = 0;
+let displayFpsCount = 0;
+let displayFpsLastSampleTime = 0;
+let displayFpsValue = 0;
+
+function recordIngestFps() {
+  ingestFpsCount += 1;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (ingestFpsLastSampleTime === 0) {
+    ingestFpsLastSampleTime = now;
     return;
   }
-  const elapsed = now - fpsLastSampleTime;
+  const elapsed = now - ingestFpsLastSampleTime;
   if (elapsed >= 500) {
-    fpsValue = (fpsFrameCount * 1000) / elapsed;
-    fpsFrameCount = 0;
-    fpsLastSampleTime = now;
+    ingestFpsValue = (ingestFpsCount * 1000) / elapsed;
+    ingestFpsCount = 0;
+    ingestFpsLastSampleTime = now;
   }
 }
+
+function recordDisplayFps() {
+  displayFpsCount += 1;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (displayFpsLastSampleTime === 0) {
+    displayFpsLastSampleTime = now;
+    return;
+  }
+  const elapsed = now - displayFpsLastSampleTime;
+  if (elapsed >= 500) {
+    displayFpsValue = (displayFpsCount * 1000) / elapsed;
+    displayFpsCount = 0;
+    displayFpsLastSampleTime = now;
+  }
+}
+
+function formatFpsValue(value) {
+  return value > 0 ? value.toFixed(1) : "--";
+}
+
+const serverMetrics = {
+  appliedRate: 0,
+  appliedCount: 0,
+  flags: 0,
+  seq: 0,
+  drops: 0,
+  overruns: 0,
+  vrefMv: 0,
+  maxRate: 0,
+  maxSamps: 0,
+  features: 0,
+  mode: "--",
+  rttMs: 0,
+  pingLive: false,
+  pingUpdatedAt: 0
+};
+
+const packetMetrics = {
+  seq: 0,
+  lastSeq: null,
+  seqGap: 0,
+  drops: 0,
+  overruns: 0,
+  flags: 0,
+  periodNs: 0,
+  vrefMv: 0,
+  lastBatchTime: 0,
+  lastBatchUs: 0,
+  batchFps: 0,
+  rateMismatch: 0
+};
+
+function serverModeFromFlags(flags) {
+  return flags & 0x2 ? "DMA" : "single";
+}
+
+function setLiveVrefFromMilliVolts(vrefMv) {
+  if (!(vrefMv > 0)) {
+    return;
+  }
+  liveVrefVolts = vrefMv / 1000;
+  adcToVolts = liveVrefVolts / 4096.0;
+}
+
+function formatRttMs(rttMs, live) {
+  if (!(rttMs > 0) || !Number.isFinite(rttMs)) {
+    return "--";
+  }
+  const text = `${rttMs.toFixed(1)} ms`;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const age = now - (serverMetrics.pingUpdatedAt || 0);
+  const isLive = !!live && age < 6000;
+  return isLive ? `${text} (live)` : text;
+}
+
+function ingestLivePing(ping) {
+  if (!ping) {
+    return;
+  }
+  const rttMs = Number(ping.rttMs);
+  if (Number.isFinite(rttMs) && rttMs > 0) {
+    serverMetrics.rttMs = rttMs;
+    serverMetrics.pingLive = !!ping.live;
+    serverMetrics.pingUpdatedAt =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+  } else if (!ping.live && serverMetrics.rttMs > 0) {
+    serverMetrics.pingLive = false;
+  }
+  updateAcquisitionInfo();
+}
+
+function ingestServerStatus(status) {
+  if (!status) {
+    return;
+  }
+  serverMetrics.appliedRate = status.appliedRate || 0;
+  serverMetrics.appliedCount = status.appliedCount || 0;
+  serverMetrics.flags = status.flags || 0;
+  serverMetrics.seq = status.seq || 0;
+  serverMetrics.drops = status.drops || 0;
+  serverMetrics.overruns = status.overruns || 0;
+  serverMetrics.vrefMv = status.vrefMv || 0;
+  serverMetrics.maxRate = status.maxRate || 0;
+  serverMetrics.maxSamps = status.maxSamps || 0;
+  serverMetrics.features = status.features || 0;
+  serverMetrics.mode = serverModeFromFlags(serverMetrics.flags);
+  if (Number.isFinite(status.rttMs) && status.rttMs > 0) {
+    serverMetrics.rttMs = status.rttMs;
+    serverMetrics.pingLive = true;
+    serverMetrics.pingUpdatedAt =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+  setLiveVrefFromMilliVolts(serverMetrics.vrefMv);
+  updateAcquisitionInfo();
+}
+
+function ingestPacketMetrics(metrics) {
+  if (!metrics) {
+    return;
+  }
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const seq = metrics.seq || 0;
+  if (packetMetrics.lastSeq != null && seq > packetMetrics.lastSeq) {
+    packetMetrics.seqGap = seq - packetMetrics.lastSeq - 1;
+  } else {
+    packetMetrics.seqGap = 0;
+  }
+  if (packetMetrics.lastBatchTime > 0 && seq >= (packetMetrics.lastSeq || 0)) {
+    const dt = now - packetMetrics.lastBatchTime;
+    if (dt > 0) {
+      packetMetrics.batchFps = 1000 / dt;
+      packetMetrics.lastBatchUs = dt * 1000;
+    }
+  }
+  packetMetrics.lastBatchTime = now;
+  packetMetrics.lastSeq = seq;
+  packetMetrics.seq = seq;
+  packetMetrics.drops = metrics.drops || 0;
+  packetMetrics.overruns = metrics.overruns || 0;
+  packetMetrics.flags = metrics.flags || 0;
+  packetMetrics.periodNs = metrics.periodNs || 0;
+  packetMetrics.vrefMv = metrics.vrefMv || 0;
+  setLiveVrefFromMilliVolts(packetMetrics.vrefMv);
+  updateAcquisitionInfo();
+}
+
+window.ingestServerStatus = ingestServerStatus;
+window.ingestPacketMetrics = ingestPacketMetrics;
+window.ingestLivePing = ingestLivePing;
 
 function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
@@ -523,11 +685,18 @@ function updateAcquisitionInfo() {
   const captureRateText = rateMismatch
     ? `${formatSamplingRate(deviceRate)} (requested ${formatSamplingRate(configuredRate)})`
     : formatSamplingRate(deviceRate);
+  const dropsText = String(Math.max(serverMetrics.drops, packetMetrics.drops));
+  const overrunsText = String(Math.max(serverMetrics.overruns, packetMetrics.overruns));
+
   acquisitionInfo.textContent =
     `Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(captureSeconds)}` +
     `   |   Display window: ${effectiveDisplay} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
     `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
-    `   |   ${fpsValue.toFixed(1)} fps`;
+    `   |   Ingest: ${formatFpsValue(ingestFpsValue)} fps` +
+    `   |   Display: ${formatFpsValue(displayFpsValue)} fps` +
+    `   |   Drops: ${dropsText}` +
+    `   |   Overruns: ${overrunsText}` +
+    `   |   Ping: ${formatRttMs(serverMetrics.rttMs, serverMetrics.pingLive)}`;
 }
 
 applyAcquisitionSettings();
@@ -540,14 +709,14 @@ window.LABSOFT_DISPLAY_POINTS = maxDisplaySampleCount;
 if (!window.LABSOFT_SAMPLE_COUNT) {
   window.LABSOFT_SAMPLE_COUNT = acquisitionSampleCount;
 }
-const vref = window.LABSOFT_VREF || 5.0;
+let liveVrefVolts = window.LABSOFT_VREF || 5.0;
 const verticalDivisions = 10;
 const TRIGGER_LEVEL_MIN = -25;
 const TRIGGER_LEVEL_MAX = 25;
 const TRIGGER_LEVEL_STEP = 0.1;
 const dcOffsetVolts = window.LABSOFT_DC_OFFSET || 2.5;
 const horizontalDivisions = 10;
-const adcToVolts = (window.LABSOFT_VREF || 5.0) / 4096.0;
+let adcToVolts = liveVrefVolts / 4096.0;
 const wglp = new WebglPlotBundle.WebglPlot(canvas);
 const gridMajorColor = "rgba(190, 194, 200, 0.32)";
 const gridMinorTickColor = "rgba(190, 194, 200, 0.42)";
@@ -635,6 +804,7 @@ const TRIGGER_POSITION_FRACTIONS = {
   Center: 0.5,
   Right: 0.9
 };
+const NONE_FIXED_TRIGGER_LEVEL_VOLTS = 0;
 
 let sampleOffset = 0;
 let lastVisibleSampleCount = maxDisplaySampleCount;
@@ -700,9 +870,42 @@ function ensurePlotLines(forceRebuild = false) {
   return targetCount;
 }
 
+function isNoneTriggerMode() {
+  return !!(triggerControls.mode && triggerControls.mode.value === "None");
+}
+
 function getTriggerPositionFraction() {
+  // None always uses Mid-Trigger (50%) for the smoothest free-run roll.
+  if (isNoneTriggerMode()) {
+    return TRIGGER_POSITION_FRACTIONS.Center;
+  }
   const key = triggerControls.position ? triggerControls.position.value : "Center";
   return TRIGGER_POSITION_FRACTIONS[key] != null ? TRIGGER_POSITION_FRACTIONS[key] : 0.5;
+}
+
+function resetNoneTriggerViewAnchor() {
+  forcedMarkerFraction = null;
+}
+
+function syncNoneTriggerUi() {
+  if (triggerControls.position) {
+    triggerControls.position.disabled = isNoneTriggerMode();
+  }
+  if (triggerControls.level) {
+    triggerControls.level.disabled = isNoneTriggerMode();
+  }
+}
+
+function applyNoneFixedTriggerLevel() {
+  setTriggerLevelVolts(NONE_FIXED_TRIGGER_LEVEL_VOLTS, true);
+}
+
+function getNoneModeRollTriggerIndex(sourceLength, postTriggerSamples) {
+  if (sourceLength <= 0) {
+    return 0;
+  }
+  const ideal = sourceLength - 1 - postTriggerSamples;
+  return Math.max(0, Math.min(sourceLength - 1, ideal));
 }
 
 function getVisibleSampleCount() {
@@ -1109,13 +1312,12 @@ function ingestWebSocketFrame(arrayBuffer) {
   let triggered = false;
 
   if (mode === "None") {
-    // Free-run like Auto roll: always update frames, but skip edge search and
-    // hide the on-screen trigger markers.
+    // Free-run: roll newest samples at Mid-Trigger; level is visual-only.
     triggerState.waitingForTrigger = false;
-    startIndexFloat = Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
-    triggerIndex = startIndexFloat + preTriggerSamples;
+    triggerIndex = getNoneModeRollTriggerIndex(sourceLength, postTriggerSamples);
+    startIndexFloat = Math.min(maxStartIndex, Math.max(0, triggerIndex - preTriggerSamples));
     triggerState.lastTriggerIndex = triggerIndex;
-    setTriggerStatus("Free run");
+    setTriggerStatus(runState.singleArmed ? "Single run" : "Free run");
   } else {
     const triggerResult = findTriggerIndexFromPacket(
       frameView,
@@ -1178,7 +1380,7 @@ function ingestWebSocketFrame(arrayBuffer) {
     hOffsetSamples,
     renderCount,
     sourceLength,
-    forcedMarkerFraction
+    mode === "None" ? null : forcedMarkerFraction
   );
   startIndexFloat = placement.windowStartFloat;
   const effectiveRender = placement.effectiveRender;
@@ -1193,14 +1395,14 @@ function ingestWebSocketFrame(arrayBuffer) {
   lastSubSampleOffset = subSampleOffset;
   sampleOffset = hOffsetSamples;
   syncHorizontalOffsetFromAchievedPlacement(preTriggerSamples, triggerIndex, startIndexFloat, effectiveRender);
-  if (Number.isFinite(forcedMarkerFraction) && lastVisibleSampleCount > 1) {
+  if (mode !== "None" && Number.isFinite(forcedMarkerFraction) && lastVisibleSampleCount > 1) {
     const actualFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
     if (Math.abs(actualFraction - forcedMarkerFraction) <= 0.5 / horizontalDivisions) {
       forcedMarkerFraction = null;
     }
   }
-  if (triggered) {
-    lastGoodWindowStartIndex = Math.min(Math.max(0, triggerIndex - preTriggerSamples), maxStartIndex);
+  if (triggered || mode === "None") {
+    lastGoodWindowStartIndex = Math.min(Math.max(0, startIndexFloat), maxStartIndex);
   }
 
   // Copy one extra sample so the fractional shift has data to interpolate into.
@@ -1220,10 +1422,18 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
-  recordFrameForFps();
+  recordIngestFps();
   updateTriggerOverlay();
   updateAxisLabels();
   updateAcquisitionInfo();
+
+  if (runState.singleArmed && mode === "None") {
+    runState.singleArmed = false;
+    updateRunButtonUi();
+    setTimeout(function () {
+      stopAcquisitionStream("Single captured");
+    }, 0);
+  }
 }
 
 window.ingestWebSocketFrame = ingestWebSocketFrame;
@@ -1277,6 +1487,9 @@ function renderFrameBuffer(frame) {
 }
 
 function getTriggerLevelVolts() {
+  if (isNoneTriggerMode()) {
+    return NONE_FIXED_TRIGGER_LEVEL_VOLTS;
+  }
   if (triggerControls.slider) {
     const sliderValue = parseFloat(triggerControls.slider.value);
     if (Number.isFinite(sliderValue)) {
@@ -1287,6 +1500,10 @@ function getTriggerLevelVolts() {
 }
 
 function setTriggerLevelVolts(volts, syncSelect = true) {
+  if (isNoneTriggerMode()) {
+    volts = NONE_FIXED_TRIGGER_LEVEL_VOLTS;
+    syncSelect = true;
+  }
   const limited = Math.max(TRIGGER_LEVEL_MIN, Math.min(TRIGGER_LEVEL_MAX, volts));
   if (triggerControls.slider) {
     triggerControls.slider.value = String(limited);
@@ -1305,11 +1522,12 @@ function resetTriggerState() {
   triggerState.autoSearchStartedAt = 0;
   triggerState.holdoffRemaining = 0;
   triggerState.waitingForTrigger = false;
-  // Drop the held window so a settings change (e.g. new trigger position)
-  // re-anchors cleanly instead of snapping from a stale position.
-  lastGoodWindowStartIndex = 0;
+  // In None mode keep the rolling window anchor so level/offset tweaks don't jump.
+  if (!isNoneTriggerMode()) {
+    lastGoodWindowStartIndex = 0;
+    lastTriggeredFrameBytes = null;
+  }
   forcedMarkerFraction = null;
-  lastTriggeredFrameBytes = null;
 }
 
 function interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, previousIndex, currentIndex) {
@@ -1345,33 +1563,41 @@ function updateTriggerOverlay() {
   const percentTop = ((1 - normalized) / 2) * 100;
   const mode = triggerControls.mode ? triggerControls.mode.value : "None";
   const fraction = getTriggerPositionFraction();
+  let markerFraction = fraction;
+  if (Number.isFinite(forcedMarkerFraction)) {
+    markerFraction = forcedMarkerFraction;
+  } else if (lastVisibleSampleCount > 1 && Number.isFinite(lastTriggerIndexInWindow)) {
+    markerFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
+  }
+  const startLeftPercent = Math.max(0, Math.min(100, markerFraction * 100));
 
   if (marker) {
     marker.style.top = `${Math.max(0, Math.min(100, percentTop))}%`;
-    marker.style.display = mode === "None" ? "none" : "block";
+    if (mode === "None") {
+      // None: fixed right-edge level triangle at 0 V (display only).
+      marker.style.display = "block";
+      marker.classList.add("triangle-only", "fixed");
+    } else {
+      marker.style.display = "block";
+      marker.classList.remove("triangle-only", "fixed");
+    }
+    marker.classList.remove("trigger-start");
+    marker.style.removeProperty("--trigger-start-left");
   }
   if (positionMarker) {
-    // Where the trigger sample actually lands in the current window, so the
-    // marker slides with the Horizontal Offset (panning) instead of sitting at
-    // the nominal Trigger Position. Falls back to the nominal fraction until a
-    // frame has been placed.
-    let markerFraction = fraction;
-    if (Number.isFinite(forcedMarkerFraction)) {
-      markerFraction = forcedMarkerFraction;
-    } else if (lastVisibleSampleCount > 1 && Number.isFinite(lastTriggerIndexInWindow)) {
-      markerFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
-    }
-    const leftPercent = markerFraction * 100;
-    positionMarker.style.left = `${Math.max(0, Math.min(100, leftPercent))}%`;
+    positionMarker.style.left = `${startLeftPercent}%`;
     if (mode === "None") {
-      positionMarker.classList.remove("visible");
+      // None: hide vertical trigger line and down-pointing triangle.
+      positionMarker.classList.remove("visible", "triangle-only");
     } else {
       positionMarker.classList.add("visible");
+      positionMarker.classList.remove("triangle-only");
     }
   }
   if (valueLabel) {
     valueLabel.textContent = `${formatNumber(triggerLevel)} V`;
   }
+  syncNoneTriggerUi();
 }
 
 function voltsToY(v, cfg) {
@@ -1725,7 +1951,7 @@ function updateAxisLabels() {
       } else {
         label.style.transform = "translateX(-50%)";
       }
-      if (mode !== "None" && Math.abs(fractionAcrossScreen - markerFraction) < highlightTolerance) {
+      if (Math.abs(fractionAcrossScreen - markerFraction) < highlightTolerance) {
         label.style.color = "#ffcc7a";
       }
       xLabels.appendChild(label);
@@ -1999,8 +2225,7 @@ setupScopeField(timePerDivControl, function () {
 setupScopeField(hOffsetControl, function () {
   forcedMarkerFraction = null;
   updateGrid();
-  const mode = triggerControls.mode ? triggerControls.mode.value : "None";
-  if (triggerControls.positionMarker && mode !== "None") {
+  if (triggerControls.positionMarker) {
     const predicted = offsetSamplesToMarkerFraction(getHorizontalOffsetSamples());
     const clamped = Math.max(0, Math.min(1, predicted));
     triggerControls.positionMarker.style.left = `${clamped * 100}%`;
@@ -2021,6 +2246,12 @@ if (triggerControls.mode) {
   triggerControls.mode.addEventListener("change", function () {
     syncTriggerModeToRunPanel();
     resetTriggerState();
+    if (triggerControls.mode.value === "None") {
+      resetNoneTriggerViewAnchor();
+      lastGoodWindowStartIndex = 0;
+      applyNoneFixedTriggerLevel();
+    }
+    syncNoneTriggerUi();
     updateTriggerOverlay();
     const mode = triggerControls.mode.value;
     if (mode === "None") {
@@ -2073,14 +2304,46 @@ if (triggerControls.autoTimeout) {
   });
 }
 setupScopeField(triggerControls.level, function () {
+  if (isNoneTriggerMode()) {
+    applyNoneFixedTriggerLevel();
+    return;
+  }
   setTriggerLevelVolts(parseVolts(triggerControls.level.value), true);
   resetTriggerState();
 });
 if (triggerControls.slider) {
   triggerControls.slider.addEventListener("input", function () {
+    if (isNoneTriggerMode()) {
+      return;
+    }
     setTriggerLevelVolts(parseFloat(triggerControls.slider.value), true);
     resetTriggerState();
   });
+}
+
+function fractionFromPlotClientX(clientX) {
+  if (!plotArea) {
+    return getTriggerPositionFraction();
+  }
+  const rect = plotArea.getBoundingClientRect();
+  if (!(rect.width > 0)) {
+    return getTriggerPositionFraction();
+  }
+  return (clientX - rect.left) / rect.width;
+}
+
+function applyTriggerStartPan(target, snapToGrid) {
+  if (snapToGrid) {
+    target = snapMarkerFractionToGrid(target);
+  }
+  target = Math.max(0, Math.min(1, target));
+  forcedMarkerFraction = target;
+  applyHorizontalOffsetFromMarkerFraction(target);
+  updateGrid();
+  updateAxisLabels();
+  updateTriggerOverlay();
+  refreshDisplayFromLastFrame();
+  return target;
 }
 
 // Click + drag the trigger horizontal line to set the trigger level directly
@@ -2106,7 +2369,9 @@ if (triggerControls.marker && plotArea) {
 
   function applyDragLevel(clientY) {
     setTriggerLevelVolts(triggerVoltsFromClientY(clientY), true);
-    resetTriggerState();
+    if (!isNoneTriggerMode()) {
+      resetTriggerState();
+    }
   }
 
   function onMarkerPointerMove(event) {
@@ -2129,11 +2394,11 @@ if (triggerControls.marker && plotArea) {
   }
 
   marker.addEventListener("pointerdown", function (event) {
-    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
-    if (mode === "None") {
-      return; // Marker is hidden when triggering is off.
+    if (isNoneTriggerMode()) {
+      return;
     }
     event.preventDefault();
+    event.stopPropagation();
     dragging = true;
     marker.classList.add("dragging");
     applyDragLevel(event.clientY);
@@ -2154,27 +2419,14 @@ if (triggerControls.positionMarker && plotArea) {
   // and move the marker there. Only the Horizontal Offset is affected; the
   // Trigger Position setting is left untouched.
   function applyOffsetForFraction(target, snapToGrid) {
-    if (snapToGrid) {
-      target = snapMarkerFractionToGrid(target);
+    lastPosTarget = applyTriggerStartPan(target, snapToGrid);
+    if (triggerControls.positionMarker) {
+      triggerControls.positionMarker.style.left = `${lastPosTarget * 100}%`;
     }
-    target = Math.max(0, Math.min(1, target));
-    // Keep the marker pinned to the drag target until the next frame confirms it.
-    forcedMarkerFraction = target;
-    lastPosTarget = target;
-    posMarker.style.left = `${target * 100}%`;
-    applyHorizontalOffsetFromMarkerFraction(target);
-    updateGrid();
-    updateAxisLabels();
-    updateTriggerOverlay();
-    refreshDisplayFromLastFrame();
   }
 
   function fractionFromClientX(clientX) {
-    const rect = plotArea.getBoundingClientRect();
-    if (!(rect.width > 0)) {
-      return lastPosTarget;
-    }
-    return (clientX - rect.left) / rect.width;
+    return fractionFromPlotClientX(clientX);
   }
 
   function onPosPointerMove(event) {
@@ -2200,7 +2452,7 @@ if (triggerControls.positionMarker && plotArea) {
   posMarker.addEventListener("pointerdown", function (event) {
     const mode = triggerControls.mode ? triggerControls.mode.value : "None";
     if (mode === "None") {
-      return; // Marker is hidden when triggering is off.
+      return;
     }
     event.preventDefault();
     draggingPos = true;
@@ -2233,6 +2485,8 @@ function newFrame() {
     renderFrameBuffer(nextFrameBuffer);
     renderedFrameSequence = nextFrameBuffer.sequence;
     nextFrameBuffer.ready = false;
+    recordDisplayFps();
+    updateAcquisitionInfo();
   }
   wglp.update();
   requestAnimationFrame(newFrame);
@@ -2255,5 +2509,5 @@ setChannelEnabled("ch1", true);
 setChannelEnabled("ch2", true);
 updateAcquisitionInfo();
 saveAcquisitionSettings();
-setTriggerLevelVolts(0, false);
+setTriggerLevelVolts(0, true);
 setTriggerStatus("Ready");
