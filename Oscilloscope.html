@@ -1,3 +1,9 @@
+<!-- To run locally -->
+
+<!-- File destination then cmd "python -m http.server 8000" or py -m http.server 8000-->
+
+<!-- Go to localhost:8000/Oscilloscope.html -->
+
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -6,7 +12,7 @@
     <title>LABSoft</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="ui-theme.css?v=2" type="text/css" />
-    <link rel="stylesheet" href="Oscilloscope.css?v=12" type="text/css" />
+    <link rel="stylesheet" href="Oscilloscope.css?v=16" type="text/css" />
     <script>
       (function () {
         try {
@@ -245,9 +251,9 @@
 
                     <p>Position</p>
                     <select name="Trigger_Position" id="Trigger_Position">
-                        <option value="Left">Post-Trigger</option>
+                        <option value="Left">Pre-Trigger</option>
                         <option value="Center" selected>Mid-Trigger</option>
-                        <option value="Right">Pre-Trigger</option>
+                        <option value="Right">Post-Trigger</option>
                     </select>
                 </div>
 
@@ -313,6 +319,10 @@
                             <canvas id="my_canvas" class="scope_canvas"></canvas>
                             <div id="Trigger_Level_Marker" class="trigger_level_marker"></div>
                             <div id="Trigger_Position_Marker" class="trigger_position_marker"></div>
+                            <div id="Scope_Cursor" class="scope_cursor" hidden>
+                                <div class="scope_cursor_line"></div>
+                                <div class="scope_cursor_readout"></div>
+                            </div>
                             <div id="labels" class="legend_labels">
                                 CH1: 200mV/div | CH2: 200mV/div | Time: 1ms/div
                             </div>
@@ -331,10 +341,11 @@
             <div id="Acquisition_Info" class="trigger_buffer_info acquisition_info_panel"></div>
 
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=33"></script>
+            <script src="Oscilloscope.js?v=50"></script>
             <script>
                 window.LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws";
                 window.LABSOFT_VREF = 5.0;
+                window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=2";
             </script>
             <script src="wasm_exec.js"></script>
             <script src="wasm-loader.js"></script>

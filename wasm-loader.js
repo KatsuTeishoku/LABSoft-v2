@@ -4,7 +4,7 @@
     return;
   }
 
-  const wasmUrl = window.LABSOFT_WASM_URL || "stream_webClient.wasm";
+  const wasmUrl = window.LABSOFT_WASM_URL || "stream_webClient.wasm?v=2";
   const go = new Go();
 
   async function loadWasm() {
