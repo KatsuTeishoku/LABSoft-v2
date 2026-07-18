@@ -807,6 +807,42 @@ body {
     display: none;
 }
 
+/* None mode: draggable top triangle for Horizontal Offset, no dashed vertical line. */
+.scope_frame .trigger_position_marker.offset-handle-only {
+    border-left: none;
+    display: block;
+    pointer-events: auto;
+    cursor: ew-resize;
+    touch-action: none;
+}
+
+.scope_frame .trigger_position_marker.offset-handle-only::before {
+    top: 0;
+    bottom: auto;
+    height: 28px;
+    left: -12px;
+    width: 24px;
+}
+
+.scope_frame .trigger_position_marker.offset-handle-only::after {
+    display: block;
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: 4px;
+    transform: translateX(-50%);
+    width: 12px;
+    height: 12px;
+    background: #ff9b21;
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    filter: drop-shadow(0 0 3px rgba(255, 155, 33, 0.6));
+    pointer-events: auto;
+}
+
+.scope_frame .trigger_position_marker.offset-handle-only.dragging::after {
+    background: #ffcc7a;
+}
+
 .scope_frame .trigger_position_marker {
     position: absolute;
     top: 0;
@@ -899,5 +935,64 @@ body {
     white-space: nowrap;
     overflow: visible;
     line-height: 1;
+}
+
+.scope_frame .scope_cursor {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.scope_frame .scope_cursor.is-active .scope_cursor_line {
+    border-left-color: #ffcc7a;
+}
+
+.scope_frame .scope_cursor_line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-left: 2px dashed #ff9b21;
+    transform: translateX(-1px);
+    pointer-events: none;
+}
+
+.scope_frame .scope_cursor_readout {
+    position: absolute;
+    top: 8px;
+    left: 0;
+    max-width: min(280px, 90%);
+    padding: 4px 8px;
+    border: 1px solid rgba(255, 155, 33, 0.55);
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.78);
+    color: #e8e8e8;
+    font-family: monospace;
+    font-size: 11px;
+    line-height: 1.35;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.scope_frame .scope_cursor_readout .scope_cursor_ch1 {
+    color: #ffff00;
+}
+
+.scope_frame .scope_cursor_readout .scope_cursor_ch2 {
+    color: #00cec8;
+}
+
+.scope_frame .scope_cursor_readout .scope_cursor_time {
+    color: #ffcc7a;
+}
+
+.scope_frame .scope_cursor_readout .scope_cursor_sep {
+    color: rgba(232, 232, 232, 0.55);
+}
+
+.scope_frame .plot_area.scope_cursor_active {
+    cursor: crosshair;
 }
 
