@@ -13,7 +13,12 @@
 //   default / -W     : polled single-SPI (accurate dual ADS7883)
 //   -D / -W -D       : paced polled batch (same SPI, batched)
 //   -H / -W -H       : hardware DMA demo (iosoft PWM+SPI DMA; timing OK, data invalid)
-// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -O
+// Data gathering CSV (-M mode, -E file optional):
+//   -M 1  per-sample acquisition timing (spi/pack/sleep/period + theory)
+//   -M 2  per-batch acquire+process summary (capture vs N samples)
+//   -M 3  mode 2 + WebSocket publish/send/drops/RTT integration metrics
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 1 -E sample_timing.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -D -O
 // sudo ./rpi_adc_stream_web -N 100 -R 20000 -H
 //
@@ -40,7 +45,7 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.40"
+#define VERSION "0.41"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define MAX_SAMPLE_RATE 200000  // Protocol / UI upper bound (client may request up to this)
@@ -280,6 +285,25 @@ static int ws_next_single;
 static uint32_t ws_requested_rate;   /* last SET request (may exceed HW max) */
 static uint32_t ws_achieved_rate;     /* measured from last completed batch */
 
+/* Thesis data-gathering CSV (-M 1|2|3, optional -E path) */
+static int gather_mode;               /* 0=off, 1=per-sample, 2=per-batch, 3=WS integration */
+static char *gather_csv_path;
+static FILE *gather_csv_fp;
+static int gather_csv_header_done[4]; /* index by gather_mode */
+static uint32_t dg_batch_seq;
+static volatile uint32_t dg_ws_send_us;
+static volatile uint32_t dg_ws_send_bytes;
+static volatile uint32_t dg_ws_send_seq;
+static volatile uint32_t dg_status_send_us;
+static uint32_t dg_last_publish_seq;
+static uint32_t dg_last_publish_us;
+static uint32_t dg_last_frame_bytes;
+static uint64_t dg_paced_spi_sum;
+static uint64_t dg_paced_pack_sum;
+static uint64_t dg_paced_sleep_sum;
+static uint32_t dg_paced_spi_min;
+static uint32_t dg_paced_spi_max;
+
 void terminate(int sig);
 void map_devices(void);
 void get_uncached_mem(MEM_MAP *mp, int size);
@@ -338,6 +362,161 @@ static uint64_t ws_now_us(void)
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ((uint64_t)ts.tv_sec * 1000000u) + ((uint64_t)ts.tv_nsec / 1000u);
+}
+
+static uint32_t dg_usec_now(void)
+{
+    return(*REG32(usec_regs, USEC_TIME));
+}
+
+static FILE *dg_output(void)
+{
+    if (gather_csv_fp)
+        return(gather_csv_fp);
+    return(stdout);
+}
+
+static void dg_open_log(void)
+{
+    if (!gather_csv_path || gather_csv_fp)
+        return;
+    gather_csv_fp = fopen(gather_csv_path, "a");
+    if (!gather_csv_fp)
+        fprintf(stderr, "Error: cannot open gather CSV '%s': %s\n",
+                gather_csv_path, strerror(errno));
+}
+
+static void dg_close_log(void)
+{
+    if (gather_csv_fp)
+    {
+        fflush(gather_csv_fp);
+        fclose(gather_csv_fp);
+        gather_csv_fp = NULL;
+    }
+}
+
+static void dg_emit_mode1(uint32_t batch_seq, uint32_t sample_idx,
+                          uint32_t spi_us, uint32_t pack_us, uint32_t sleep_us,
+                          uint16_t adc1, uint16_t adc2)
+{
+    FILE *fp;
+    uint32_t period_us = spi_us + pack_us + sleep_us;
+    uint32_t theory_spi = 32; /* 32 SPI clocks @ 1 MHz */
+    uint32_t theory_period = (sample_rate > 0) ? (1000000u / sample_rate) : 0;
+
+    if (gather_mode != 1)
+        return;
+    dg_open_log();
+    fp = dg_output();
+    if (!gather_csv_header_done[1])
+    {
+        fprintf(fp,
+            "record_type,batch_seq,sample_idx,spi_us,pack_us,sleep_us,period_us,"
+            "adc1_raw,adc2_raw,applied_rate_hz,theory_spi_us,theory_period_us\n");
+        gather_csv_header_done[1] = 1;
+    }
+    fprintf(fp, "DG1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            batch_seq, sample_idx, spi_us, pack_us, sleep_us, period_us,
+            adc1, adc2, sample_rate, theory_spi, theory_period);
+    fflush(fp);
+}
+
+static void dg_emit_mode2_or_3(uint32_t nsamp, uint32_t capture_us,
+                               uint64_t spi_sum, uint64_t pack_sum, uint64_t sleep_sum,
+                               uint32_t spi_min, uint32_t spi_max,
+                               uint32_t process_us, uint32_t publish_us,
+                               uint32_t frame_bytes, uint32_t publish_seq,
+                               uint32_t achieved_rate)
+{
+    FILE *fp;
+    uint32_t theory_capture = (sample_rate > 0 && nsamp > 0) ?
+        (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate) : 0;
+    uint32_t theory_spi_sum = nsamp * 32u;
+    uint32_t batch_err_pct = 0;
+    uint32_t spi_mean = (nsamp > 0) ? (uint32_t)(spi_sum / nsamp) : 0;
+    uint32_t ws_send_us, ws_send_bytes, ws_send_seq, status_send_us;
+    uint32_t rtt_1e4_ms, ring_lag = 0;
+
+    if (gather_mode < 2)
+        return;
+
+    if (spi_min == 0xFFFFFFFFu)
+        spi_min = 0;
+
+    dg_batch_seq++;
+    dg_open_log();
+    fp = dg_output();
+
+    if (theory_capture > 0)
+    {
+        int32_t diff = (int32_t)capture_us - (int32_t)theory_capture;
+        if (diff < 0)
+            diff = -diff;
+        batch_err_pct = (uint32_t)((uint64_t)diff * 100ull / theory_capture);
+    }
+
+    pthread_mutex_lock(&ws_ctrl_mu);
+    rtt_1e4_ms = ws_last_rtt_1e4_ms;
+    pthread_mutex_unlock(&ws_ctrl_mu);
+
+    ws_send_us = dg_ws_send_us;
+    ws_send_bytes = dg_ws_send_bytes;
+    ws_send_seq = dg_ws_send_seq;
+    status_send_us = dg_status_send_us;
+
+    pthread_mutex_lock(&ws_mu);
+    if (ws_publish_seq > ws_send_seq)
+        ring_lag = ws_publish_seq - ws_send_seq;
+    pthread_mutex_unlock(&ws_mu);
+
+    if (gather_mode == 2 && !gather_csv_header_done[2])
+    {
+        fprintf(fp,
+            "record_type,batch_seq,sample_count,requested_rate_hz,applied_rate_hz,"
+            "achieved_rate_hz,capture_us,process_us,publish_us,spi_sum_us,sleep_sum_us,"
+            "pack_sum_us,spi_mean_us,spi_min_us,spi_max_us,theory_capture_us,"
+            "theory_spi_sum_us,batch_err_pct,overruns\n");
+        gather_csv_header_done[2] = 1;
+    }
+    if (gather_mode == 3 && !gather_csv_header_done[3])
+    {
+        fprintf(fp,
+            "record_type,batch_seq,sample_count,requested_rate_hz,applied_rate_hz,"
+            "achieved_rate_hz,capture_us,process_us,publish_us,spi_sum_us,sleep_sum_us,"
+            "pack_sum_us,spi_mean_us,spi_min_us,spi_max_us,theory_capture_us,"
+            "theory_spi_sum_us,batch_err_pct,overruns,frame_bytes,publish_seq,"
+            "ws_send_us,ws_send_bytes,ws_send_seq,status_send_us,ring_drops,"
+            "ring_lag,rtt_1e4_ms\n");
+        gather_csv_header_done[3] = 1;
+    }
+
+    if (gather_mode == 2)
+    {
+        fprintf(fp,
+            "DG2,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u\n",
+            dg_batch_seq, nsamp, ws_requested_rate, sample_rate, achieved_rate,
+            capture_us, process_us, publish_us,
+            (unsigned long long)spi_sum, (unsigned long long)sleep_sum,
+            (unsigned long long)pack_sum,
+            spi_mean, spi_min, spi_max, theory_capture, theory_spi_sum,
+            batch_err_pct, overrun_total);
+    }
+    else
+    {
+        fprintf(fp,
+            "DG3,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u,"
+            "%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            dg_batch_seq, nsamp, ws_requested_rate, sample_rate, achieved_rate,
+            capture_us, process_us, publish_us,
+            (unsigned long long)spi_sum, (unsigned long long)sleep_sum,
+            (unsigned long long)pack_sum,
+            spi_mean, spi_min, spi_max, theory_capture, theory_spi_sum,
+            batch_err_pct, overrun_total,
+            frame_bytes, publish_seq, ws_send_us, ws_send_bytes, ws_send_seq,
+            status_send_us, ws_drop_total, ring_lag, rtt_1e4_ms);
+    }
+    fflush(fp);
 }
 
 static void bin12(uint16_t v, char out[13])
@@ -649,10 +828,13 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             if (ps && ps->need_status)
             {
                 WS_STATUS_FRAME st;
+                uint32_t st_t0 = dg_usec_now();
+
                 ws_fill_status(&st);
                 memcpy(&buf[LWS_PRE], &st, sizeof(st));
                 if (lws_write(wsi, &buf[LWS_PRE], sizeof(st), LWS_WRITE_BINARY) < 0)
                     return -1;
+                dg_status_send_us = dg_usec_now() - st_t0;
                 ps->need_status = 0;
                 sent = 1;
             }
@@ -705,8 +887,13 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 
                 if (n)
                 {
+                    uint32_t snd_t0 = dg_usec_now();
+
                     if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_BINARY) < 0)
                         return -1;
+                    dg_ws_send_us = dg_usec_now() - snd_t0;
+                    dg_ws_send_bytes = (uint32_t)n;
+                    dg_ws_send_seq = seq;
                     if (ps)
                         ps->last_seq = seq;
                     sent = 1;
@@ -802,6 +989,7 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     uint32_t period_ns;
     uint32_t flags = 0;
     size_t off;
+    uint32_t pub_t0 = dg_usec_now();
 
     if (count > MAX_SAMPS)
         count = MAX_SAMPS;
@@ -852,6 +1040,10 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     slot->len = off;
     slot->seq = ws_publish_seq;
     pthread_mutex_unlock(&ws_mu);
+
+    dg_last_publish_us = dg_usec_now() - pub_t0;
+    dg_last_frame_bytes = (uint32_t)off;
+    dg_last_publish_seq = ws_publish_seq;
 
     if (verbose)
         fprintf(stderr, "ADCS frame: rate=%u count=%u t0=%u period_ns=%u\n",
@@ -962,6 +1154,25 @@ int main(int argc, char *argv[])
             case 'V':                   // -V: verbose mode (display hex data)
                 verbose = 1;
                 break;
+            case 'M':                   // -M: data gather CSV mode (1|2|3)
+                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
+                    fprintf(stderr, "Error: -M requires mode 1, 2, or 3\n");
+                else
+                {
+                    gather_mode = atoi(argv[++args]);
+                    if (gather_mode < 1 || gather_mode > 3)
+                    {
+                        fprintf(stderr, "Error: gather mode must be 1, 2, or 3\n");
+                        gather_mode = 0;
+                    }
+                }
+                break;
+            case 'E':                   // -E: CSV output path for -M gather modes
+                if (args>=argc-1 || !argv[args+1][0])
+                    fprintf(stderr, "Error: no gather CSV path\n");
+                else
+                    gather_csv_path = argv[++args];
+                break;
             case 'W':                   // -W: websocket streaming
                 websocket_enabled = 1;
                 break;
@@ -973,6 +1184,13 @@ int main(int argc, char *argv[])
     }
     if (hw_dma && ws_force_dma)
         fprintf(stderr, "Note: -H hardware DMA takes precedence over -D\n");
+    if (gather_mode && !websocket_enabled)
+    {
+        fprintf(stderr, "Error: -M gather modes require -W websocket streaming\n");
+        exit(1);
+    }
+    if (gather_mode && gather_csv_path)
+        dg_open_log();
 
     map_devices();
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
@@ -1042,6 +1260,17 @@ int main(int argc, char *argv[])
                    WS_RING_SLOTS);
         printf("Hardware max sample rate: %u Hz (dual ADS7883 @ %u Hz SPI)\n",
                HW_MAX_SAMPLE_RATE, SPI_FREQ);
+        if (gather_mode)
+        {
+            printf("Data gather mode %d CSV -> %s\n", gather_mode,
+                   gather_csv_path ? gather_csv_path : "stdout");
+            if (gather_mode == 1)
+                printf("  Mode 1: per-sample spi/pack/sleep/period (+ theory columns)\n");
+            else if (gather_mode == 2)
+                printf("  Mode 2: per-batch acquire+process summary\n");
+            else
+                printf("  Mode 3: mode 2 + WebSocket publish/send/drops/RTT\n");
+        }
 
         ws_set_streaming(1);
         ws_request_settings(sample_rate, sample_count,
@@ -1280,6 +1509,7 @@ void terminate(int sig)
 {
     printf("Closing\n");
 
+    dg_close_log();
     ws_stop();
 
     spi_disable();
@@ -1478,25 +1708,51 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
 {
     ADC_DMA_DATA *dp = mp->virt;
     uint32_t i, t0;
+    uint32_t batch_seq = dg_batch_seq + 1;
+
+    dg_paced_spi_sum = dg_paced_pack_sum = dg_paced_sleep_sum = 0;
+    dg_paced_spi_min = 0xFFFFFFFFu;
+    dg_paced_spi_max = 0;
 
     spi_reset_polled();
-    t0 = *REG32(usec_regs, USEC_TIME);
+    t0 = dg_usec_now();
 
     for (i = 0; i < (uint32_t)nsamp; i++)
     {
-        uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+        uint32_t t_spi0, t_spi1, t_pack0, t_pack1, spi_us, pack_us, sleep_us = 0;
         uint16_t adc1, adc2;
 
+        t_spi0 = dg_usec_now();
         adc_get_dual_sample(&adc1, &adc2);
+        t_spi1 = dg_usec_now();
+        spi_us = t_spi1 - t_spi0;
+
+        t_pack0 = dg_usec_now();
         dp->rxd1[i] = ((uint32_t)(adc1 << 2) << 16) | ((uint32_t)(adc2 << 2) & 0xFFFF);
+        t_pack1 = dg_usec_now();
+        pack_us = t_pack1 - t_pack0;
 
         if (sample_rate > 0)
         {
-            uint32_t elapsed = *REG32(usec_regs, USEC_TIME) - t_start;
+            uint32_t elapsed = spi_us + pack_us;
             uint32_t target_us = 1000000u / (uint32_t)sample_rate;
             if (elapsed < target_us)
+            {
+                uint32_t t_sleep0 = dg_usec_now();
                 usleep(target_us - elapsed);
+                sleep_us = dg_usec_now() - t_sleep0;
+            }
         }
+
+        dg_paced_spi_sum += spi_us;
+        dg_paced_pack_sum += pack_us;
+        dg_paced_sleep_sum += sleep_us;
+        if (spi_us < dg_paced_spi_min)
+            dg_paced_spi_min = spi_us;
+        if (spi_us > dg_paced_spi_max)
+            dg_paced_spi_max = spi_us;
+
+        dg_emit_mode1(batch_seq, i, spi_us, pack_us, sleep_us, adc1, adc2);
     }
 
     dp->usecs[0] = t0;
@@ -1625,9 +1881,12 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             uint32_t t0_rel;
             uint32_t now = *REG32(usec_regs, USEC_TIME);
             uint32_t batch_us = hw_batch_t0 ? now - hw_batch_t0 : 0;
+            uint32_t proc_t0, proc_us;
 
             samp_total += nsamp;
+            proc_t0 = dg_usec_now();
             memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*4);
+            proc_us = dg_usec_now() - proc_t0;
             usec = dp->usecs[n];
             if (dp->states[n^1])
             {
@@ -1658,6 +1917,9 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             }
 
             ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+            dg_emit_mode2_or_3(nsamp, batch_us, 0, 0, 0, 0, 0, proc_us,
+                               dg_last_publish_us, dg_last_frame_bytes,
+                               dg_last_publish_seq, ws_achieved_rate);
             if (ws_print)
                 ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
             return 1;
@@ -1673,33 +1935,57 @@ int adc_stream_ws_single(int nsamp)
     uint32_t t0 = 0;
     uint32_t batch_t0, batch_t1, batch_us;
     uint32_t block_start = samp_total;
+    uint64_t spi_sum = 0, pack_sum = 0, sleep_sum = 0;
+    uint32_t spi_min = 0xFFFFFFFFu, spi_max = 0;
+    uint32_t batch_seq = dg_batch_seq + 1;
 
-    batch_t0 = *REG32(usec_regs, USEC_TIME);
+    batch_t0 = dg_usec_now();
     for (i = 0; i < (uint32_t)nsamp; i++)
     {
-        uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+        uint32_t t_spi0, t_spi1, t_pack0, t_pack1, spi_us, pack_us, sleep_us = 0;
         uint16_t adc1_val, adc2_val;
-        uint32_t t_end, exec_us, raw;
+        uint32_t raw;
 
+        t_spi0 = dg_usec_now();
         adc_get_dual_sample(&adc1_val, &adc2_val);
-        t_end = *REG32(usec_regs, USEC_TIME);
-        exec_us = t_end - t_start;
+        t_spi1 = dg_usec_now();
+        spi_us = t_spi1 - t_spi0;
 
-        if (i == 0)
-            t0 = t_start;
-
+        t_pack0 = dg_usec_now();
         raw = ((uint32_t)(adc1_val << 2) << 16) | ((uint32_t)(adc2_val << 2) & 0xFFFF);
         rx_buff[i] = raw;
-        ws_exec_times[i] = exec_us;
+        t_pack1 = dg_usec_now();
+        pack_us = t_pack1 - t_pack0;
+
+        ws_exec_times[i] = spi_us;
 
         if (sample_rate > 0)
         {
             uint32_t target_us = 1000000 / sample_rate;
-            if (exec_us < target_us)
-                usleep(target_us - exec_us);
+            uint32_t elapsed = spi_us + pack_us;
+
+            if (elapsed < target_us)
+            {
+                uint32_t t_sleep0 = dg_usec_now();
+                usleep(target_us - elapsed);
+                sleep_us = dg_usec_now() - t_sleep0;
+            }
         }
+
+        spi_sum += spi_us;
+        pack_sum += pack_us;
+        sleep_sum += sleep_us;
+        if (spi_us < spi_min)
+            spi_min = spi_us;
+        if (spi_us > spi_max)
+            spi_max = spi_us;
+
+        if (i == 0)
+            t0 = t_spi0;
+
+        dg_emit_mode1(batch_seq, i, spi_us, pack_us, sleep_us, adc1_val, adc2_val);
     }
-    batch_t1 = *REG32(usec_regs, USEC_TIME);
+    batch_t1 = dg_usec_now();
     batch_us = batch_t1 - batch_t0;
 
     ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
@@ -1726,6 +2012,10 @@ int adc_stream_ws_single(int nsamp)
     {
         uint32_t t0_rel = t0 - usec_start;
         ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+        dg_emit_mode2_or_3(nsamp, batch_us, spi_sum, pack_sum, sleep_sum,
+                           spi_min, spi_max, 0, dg_last_publish_us,
+                           dg_last_frame_bytes, dg_last_publish_seq,
+                           ws_achieved_rate);
         if (ws_print)
             ws_print_batch(rx_buff, ws_exec_times, nsamp, t0_rel, sample_rate, block_start);
     }
@@ -1741,14 +2031,17 @@ int adc_stream_ws_dma(MEM_MAP *mp, int nsamp)
     uint32_t t0_rel;
     uint32_t usec;
     uint32_t batch_t0, batch_t1, batch_us;
+    uint32_t proc_t0, proc_us = 0;
 
-    batch_t0 = *REG32(usec_regs, USEC_TIME);
+    batch_t0 = dg_usec_now();
     adc_dma_capture_paced(mp, nsamp);
-    batch_t1 = *REG32(usec_regs, USEC_TIME);
+    batch_t1 = dg_usec_now();
     batch_us = batch_t1 - batch_t0;
 
+    proc_t0 = dg_usec_now();
     samp_total += nsamp;
     memcpy(rx_buff, (void *)dp->rxd1, nsamp * 4);
+    proc_us = dg_usec_now() - proc_t0;
     usec = dp->usecs[0];
     dp->states[0] = 0;
 
@@ -1772,6 +2065,10 @@ int adc_stream_ws_dma(MEM_MAP *mp, int nsamp)
         usec_start = usec;
     t0_rel = usec - usec_start;
     ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+    dg_emit_mode2_or_3(nsamp, batch_us, dg_paced_spi_sum, dg_paced_pack_sum,
+                       dg_paced_sleep_sum, dg_paced_spi_min, dg_paced_spi_max,
+                       proc_us, dg_last_publish_us, dg_last_frame_bytes,
+                       dg_last_publish_seq, ws_achieved_rate);
     if (ws_print)
         ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
     return 1;
