@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	dataMagic   = 0x41444353 // 'ADCS'
-	ctrlMagic   = 0x41444343 // 'ADCC'
+	dataMagic    = 0x41444353 // 'ADCS'
+	ctrlMagic    = 0x41444343 // 'ADCC'
 	trailerMagic = 0x41444354 // 'ADCT'
-	ctrlVersion = 1
+	ctrlVersion  = 1
 
 	ctrlStart = 1
 	ctrlStop  = 2
@@ -35,23 +35,33 @@ const (
 )
 
 var (
-	ws                 js.Value
-	onOpen             js.Func
-	onMsg              js.Func
-	onErr              js.Func
-	onClose            js.Func
-	pingProbeFn        js.Func
-	lastCtrlSentMs     float64
-	pendingPingMs      float64
-	lastLivePingMs     float64
-	currentSampleRate  uint32
+	ws                js.Value
+	onOpen            js.Func
+	onMsg             js.Func
+	onErr             js.Func
+	onClose           js.Func
+	pingProbeFn       js.Func
+	reconnectTimerFn  js.Func
+	configuredWsURL   string
+	lastCtrlSentMs    float64
+	pendingPingMs     float64
+	lastLivePingMs    float64
+	currentSampleRate uint32
 	currentSampleCount uint32
+	pingIntervalID    js.Value
+	reconnectTimerID  js.Value
+	reconnectAttempt  uint32
+	handlersReady     bool
 )
 
-const defaultPingIntervalMs = 2000
+const (
+	defaultPingIntervalMs    = 2000
+	defaultReconnectBaseMs   = 1000
+	defaultReconnectMaxMs    = 30000
+)
 
 func main() {
-	wsURL := getStringConfig("LABSOFT_WS_URL", "ws://lab2pi0host.local:8080/ws")
+	configuredWsURL = getStringConfig("LABSOFT_WS_URL", "ws://lab2pi0host.local:8080/ws")
 	sampleCount := getUint32Config("LABSOFT_SAMPLE_COUNT", 2000)
 	targetFps := getUint32Config("LABSOFT_TARGET_FPS", 30)
 	sampleRate := sampleCount * targetFps
@@ -61,17 +71,57 @@ func main() {
 	currentSampleRate = sampleRate
 	currentSampleCount = sampleCount
 
-	logf("LabSoft WASM: ws=%s sampleCount=%d sampleRate=%d", wsURL, sampleCount, sampleRate)
+	logf("LabSoft WASM: ws=%s sampleCount=%d sampleRate=%d", configuredWsURL, sampleCount, sampleRate)
 
-	ws = js.Global().Get("WebSocket").New(wsURL, []interface{}{"adc-stream"})
-	ws.Set("binaryType", "arraybuffer")
+	initWebSocketHandlers()
+	connectWebSocket()
 
-	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+	js.Global().Set("LABSOFT_setAcquisition", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) < 2 {
+			return false
+		}
+		rate := uint32(args[0].Int())
+		count := uint32(args[1].Int())
+		if rate == 0 || count == 0 {
+			currentSampleRate = 0
+			currentSampleCount = 0
+			if socketReady() {
+				_ = sendCtrl(ctrlStop, 0, 0, 0)
+				stopPingLoop()
+			}
+			return true
+		}
+		currentSampleRate = rate
+		currentSampleCount = count
+		if !socketReady() {
+			return false
+		}
 		flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
 		markCtrlSent()
-		_ = sendCtrl(ctrlSet, sampleRate, sampleCount, flags)
+		_ = sendCtrl(ctrlSet, rate, count, flags)
 		_ = sendCtrl(ctrlStart, 0, 0, 0)
 		startPingLoop()
+		return true
+	}))
+
+	js.Global().Set("LABSOFT_sendPing", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		sendPingProbe()
+		return true
+	}))
+
+	select {}
+}
+
+func initWebSocketHandlers() {
+	if handlersReady {
+		return
+	}
+	handlersReady = true
+
+	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		reconnectAttempt = 0
+		reportConnectionStatus(true, "Connected")
+		resumeAcquisitionAfterConnect()
 		return nil
 	})
 	onMsg = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -87,74 +137,139 @@ func main() {
 	})
 	onErr = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		logf("LabSoft WASM: websocket error")
+		handleDisconnect("Connection error")
 		return nil
 	})
 	onClose = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		logf("LabSoft WASM: websocket closed")
+		handleDisconnect("Reconnecting")
 		return nil
 	})
+	reconnectTimerFn = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		reconnectTimerID = js.Undefined()
+		connectWebSocket()
+		return nil
+	})
+}
 
+func connectWebSocket() {
+	if !ws.IsUndefined() && !ws.IsNull() {
+		state := ws.Get("readyState").Int()
+		if state == 0 || state == 1 {
+			return
+		}
+	}
+
+	ws = js.Global().Get("WebSocket").New(configuredWsURL, []interface{}{"adc-stream"})
+	ws.Set("binaryType", "arraybuffer")
 	ws.Set("onopen", onOpen)
 	ws.Set("onmessage", onMsg)
 	ws.Set("onerror", onErr)
 	ws.Set("onclose", onClose)
+}
 
-	js.Global().Set("LABSOFT_setAcquisition", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		if len(args) < 2 {
-			return false
-		}
-		if ws.IsUndefined() || ws.IsNull() {
-			return false
-		}
-		if ws.Get("readyState").Int() != 1 {
-			return false
-		}
-		rate := uint32(args[0].Int())
-		count := uint32(args[1].Int())
-		if rate == 0 || count == 0 {
-			_ = sendCtrl(ctrlStop, 0, 0, 0)
-			currentSampleRate = 0
-			currentSampleCount = 0
-			return true
-		}
-		currentSampleRate = rate
-		currentSampleCount = count
-		flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
-		markCtrlSent()
-		_ = sendCtrl(ctrlSet, rate, count, flags)
-		_ = sendCtrl(ctrlStart, 0, 0, 0)
-		return true
-	}))
+func handleDisconnect(detail string) {
+	stopPingLoop()
+	if socketReady() {
+		return
+	}
+	reportConnectionStatus(false, detail)
+	scheduleReconnect()
+}
 
-	js.Global().Set("LABSOFT_sendPing", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		sendPingProbe()
-		return true
-	}))
+func scheduleReconnect() {
+	if !reconnectTimerID.IsUndefined() && !reconnectTimerID.IsNull() {
+		return
+	}
+	delayMs := reconnectDelayMs(reconnectAttempt)
+	reconnectAttempt++
+	logf("LabSoft WASM: reconnect in %d ms (attempt %d)", delayMs, reconnectAttempt)
+	reportConnectionStatus(false, fmt.Sprintf("Reconnecting in %d s", (delayMs+999)/1000))
+	reconnectTimerID = js.Global().Call("setTimeout", reconnectTimerFn, delayMs)
+}
 
-	select {}
+func reconnectDelayMs(attempt uint32) int {
+	baseMs := int(getUint32Config("LABSOFT_RECONNECT_BASE_MS", defaultReconnectBaseMs))
+	maxMs := int(getUint32Config("LABSOFT_RECONNECT_MAX_MS", defaultReconnectMaxMs))
+	if baseMs < 250 {
+		baseMs = defaultReconnectBaseMs
+	}
+	if maxMs < baseMs {
+		maxMs = defaultReconnectMaxMs
+	}
+	delay := baseMs
+	for i := uint32(0); i < attempt && delay < maxMs; i++ {
+		delay *= 2
+	}
+	if delay > maxMs {
+		delay = maxMs
+	}
+	return delay
+}
+
+func resumeAcquisitionAfterConnect() {
+	if currentSampleRate == 0 || currentSampleCount == 0 {
+		stopPingLoop()
+		return
+	}
+	flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
+	markCtrlSent()
+	_ = sendCtrl(ctrlSet, currentSampleRate, currentSampleCount, flags)
+	_ = sendCtrl(ctrlStart, 0, 0, 0)
+	startPingLoop()
+}
+
+func reportConnectionStatus(connected bool, detail string) {
+	detailVal := detail
+	if detailVal == "" {
+		if connected {
+			detailVal = "Connected"
+		} else {
+			detailVal = "Disconnected"
+		}
+	}
+	ingest := js.Global().Get("ingestConnectionStatus")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(js.ValueOf(connected), detailVal, js.ValueOf(reconnectAttempt))
+	}
+}
+
+func socketReady() bool {
+	if ws.IsUndefined() || ws.IsNull() {
+		return false
+	}
+	return ws.Get("readyState").Int() == 1
 }
 
 func startPingLoop() {
+	if currentSampleRate == 0 || currentSampleCount == 0 {
+		stopPingLoop()
+		return
+	}
 	intervalMs := getUint32Config("LABSOFT_PING_INTERVAL_MS", defaultPingIntervalMs)
 	if intervalMs < 500 {
 		intervalMs = defaultPingIntervalMs
 	}
-	if !pingProbeFn.IsUndefined() {
-		return
+	stopPingLoop()
+	if pingProbeFn.IsUndefined() {
+		pingProbeFn = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+			sendPingProbe()
+			return nil
+		})
 	}
-	pingProbeFn = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		sendPingProbe()
-		return nil
-	})
-	js.Global().Call("setInterval", pingProbeFn, intervalMs)
+	pingIntervalID = js.Global().Call("setInterval", pingProbeFn, intervalMs)
 	sendPingProbe()
 }
 
-func sendPingProbe() {
-	if ws.IsUndefined() || ws.IsNull() {
-		return
+func stopPingLoop() {
+	if !pingIntervalID.IsUndefined() && !pingIntervalID.IsNull() {
+		js.Global().Call("clearInterval", pingIntervalID)
+		pingIntervalID = js.Undefined()
 	}
-	if ws.Get("readyState").Int() != 1 {
+}
+
+func sendPingProbe() {
+	if !socketReady() {
 		return
 	}
 	if currentSampleRate == 0 || currentSampleCount == 0 {
@@ -293,6 +408,9 @@ func performanceNowMs() float64 {
 }
 
 func sendCtrl(opcode uint16, sampleRate, sampleCount, flags uint32) error {
+	if !socketReady() {
+		return fmt.Errorf("socket not open")
+	}
 	buf := make([]byte, 20)
 	binary.BigEndian.PutUint32(buf[0:4], ctrlMagic)
 	binary.BigEndian.PutUint16(buf[4:6], ctrlVersion)

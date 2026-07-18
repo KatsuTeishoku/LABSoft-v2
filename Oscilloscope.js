@@ -223,38 +223,184 @@ function getSampleRate() {
 // The device echoes its delivery rate in each frame header (bytes 4-7).
 let lastPacketSampleRate = 0;
 
-function getTimebaseSampleRate() {
-  // The UI sampling rate drives plot zoom and time labels.
+const displayZoomState = {
+  animStart: 0,
+  animDuration: 220,
+  animFromUs: 0,
+  animToUs: 0
+};
+
+function getRequestedRateHz() {
   return getSampleRate();
 }
 
-function getDeviceSampleRate() {
+function getAppliedRateHz() {
+  if (serverMetrics.appliedRate > 0) {
+    return serverMetrics.appliedRate;
+  }
   if (lastPacketSampleRate > 0) {
     return lastPacketSampleRate;
   }
-  return getSampleRate();
+  return 0;
 }
 
-// When the requested rate is higher than the device delivers, compress the
-// visible sample window so the trace still zooms to the shorter time span.
+function getMaxRateHz() {
+  return serverMetrics.maxRate > 0 ? serverMetrics.maxRate : 0;
+}
+
+function isDisplayZoomMode() {
+  const requested = getRequestedRateHz();
+  const maxRate = getMaxRateHz();
+  if (maxRate > 0) {
+    return requested > maxRate;
+  }
+  const applied = getAppliedRateHz();
+  return applied > 0 && requested > applied * 1.02;
+}
+
+function getDisplayRateHz() {
+  const requested = getRequestedRateHz();
+  if (isDisplayZoomMode()) {
+    return requested;
+  }
+  const applied = getAppliedRateHz();
+  return applied > 0 ? applied : requested;
+}
+
+function captureWindowUsForRate(rateHz, sampleCount) {
+  if (!(rateHz > 0) || !(sampleCount > 0)) {
+    return 0;
+  }
+  return (sampleCount * 1e6) / rateHz;
+}
+
+function targetCaptureWindowUs() {
+  return captureWindowUsForRate(getDisplayRateHz(), getAcquisitionSampleCount());
+}
+
+function plotAnimNowMs() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function easeOutCubic(t) {
+  const x = Math.min(1, Math.max(0, t));
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function getAnimatedCaptureWindowUs(nowMs = plotAnimNowMs()) {
+  if (!(displayZoomState.animStart > 0)) {
+    return targetCaptureWindowUs();
+  }
+  const elapsed = nowMs - displayZoomState.animStart;
+  if (elapsed >= displayZoomState.animDuration) {
+    displayZoomState.animStart = 0;
+    return displayZoomState.animToUs;
+  }
+  const t = easeOutCubic(elapsed / displayZoomState.animDuration);
+  return displayZoomState.animFromUs + (displayZoomState.animToUs - displayZoomState.animFromUs) * t;
+}
+
+function startDisplayWindowAnimation() {
+  const now = plotAnimNowMs();
+  displayZoomState.animFromUs = getAnimatedCaptureWindowUs(now);
+  displayZoomState.animToUs = targetCaptureWindowUs();
+  if (Math.abs(displayZoomState.animToUs - displayZoomState.animFromUs) < 1) {
+    displayZoomState.animStart = 0;
+    return;
+  }
+  displayZoomState.animStart = now;
+}
+
+function getPlotVisibleSpanSeconds() {
+  const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+  if (displayZoomState.animStart > 0) {
+    const sampleCount = getAcquisitionSampleCount();
+    const animWindowUs = getAnimatedCaptureWindowUs();
+    if (sampleCount >= 2 && animWindowUs > 0) {
+      return (animWindowUs / 1e6) * ((visibleSamples - 1) / (sampleCount - 1));
+    }
+  }
+  const displayRate = getDisplayRateHz();
+  return displayRate > 0 ? (visibleSamples - 1) / displayRate : 0;
+}
+
+function getEffectiveDisplayRateHz() {
+  const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+  const spanSec = getPlotVisibleSpanSeconds();
+  if (spanSec > 0 && visibleSamples > 1) {
+    return (visibleSamples - 1) / spanSec;
+  }
+  return getDisplayRateHz();
+}
+
+function needsDisplayZoomResample() {
+  const displayRate = getEffectiveDisplayRateHz();
+  const appliedRate = getTriggerSampleRateHz();
+  if (!(displayRate > 0) || !(appliedRate > 0)) {
+    return false;
+  }
+  return displayRate > appliedRate * 1.001;
+}
+
+function getTriggerFractionInFrame(frame) {
+  if (Number.isFinite(frame.triggerFractionInWindow)) {
+    return Math.max(0, Math.min(1, frame.triggerFractionInWindow));
+  }
+  const windowSamples = Math.max(2, frame.length || 0);
+  if (windowSamples > 1 && Number.isFinite(lastTriggerIndexInWindow)) {
+    return Math.max(0, Math.min(1, lastTriggerIndexInWindow / (windowSamples - 1)));
+  }
+  return getTriggerPositionFraction();
+}
+
+// Sample-index timing for trigger search, horizontal offset, and window placement.
+// Always uses the hardware/applied rate, not the display-zoom rate.
+function getTriggerSampleRateHz() {
+  const applied = getAppliedRateHz();
+  return applied > 0 ? applied : getRequestedRateHz();
+}
+
+function getTimebaseSampleRate() {
+  return getDisplayRateHz();
+}
+
+function getDeviceSampleRate() {
+  return getAppliedRateHz() || getRequestedRateHz();
+}
+
 function getDisplayRenderCount(nominalRenderCount) {
-  const configured = getSampleRate();
-  const packet = lastPacketSampleRate;
-  if (!(nominalRenderCount > 1) || !(configured > 0) || !(packet > 0)) {
-    return nominalRenderCount;
-  }
-  if (configured <= packet) {
-    return nominalRenderCount;
-  }
-  const scaled = Math.round((nominalRenderCount - 1) * (packet / configured)) + 1;
-  return Math.max(2, Math.min(nominalRenderCount, scaled));
+  return nominalRenderCount;
 }
 
 function getAxisLabelSampleRate() {
   if (isStreamStopped() && runState.lastRunningSampleRate > 0) {
     return runState.lastRunningSampleRate;
   }
-  return getTimebaseSampleRate();
+  const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+  const spanSec = getPlotVisibleSpanSeconds();
+  if (spanSec > 0) {
+    return (visibleSamples - 1) / spanSec;
+  }
+  return getDisplayRateHz();
+}
+
+function refreshPlotRender() {
+  if (!nextFrameBuffer.ch1 || nextFrameBuffer.ch1.length <= 0) {
+    return;
+  }
+  renderFrameBuffer(nextFrameBuffer);
+}
+
+function tickDisplayWindowAnimation() {
+  if (!(displayZoomState.animStart > 0)) {
+    return;
+  }
+  updateAxisLabels();
+  refreshPlotRender();
+  updateAcquisitionInfo();
+  if (plotAnimNowMs() - displayZoomState.animStart >= displayZoomState.animDuration) {
+    displayZoomState.animStart = 0;
+  }
 }
 
 function isStreamStopped() {
@@ -283,16 +429,24 @@ function applyAcquisitionSettings() {
 // Push the current Samples / Sampling Rate to the device live (no page reload).
 // Relies on window.LABSOFT_setAcquisition exported by the WASM client; if that
 // isn't available yet it falls back to a page reload so the settings still apply.
+let lastStreamAppliedRate = 0;
+let lastStreamAppliedCount = 0;
+
 function applyStreamAcquisition() {
   const rate = getSampleRate();
   const count = getAcquisitionSampleCount();
+  const countChanged = lastStreamAppliedCount > 0 && count !== lastStreamAppliedCount;
+  lastStreamAppliedRate = rate;
+  lastStreamAppliedCount = count;
 
-  // Rebuild local display resources for the new window/buffer size.
   ensureFrameBufferCapacity(getMaxDisplaySampleCount() + 1);
-  resetTriggerState();
+  if (countChanged) {
+    resetTriggerState();
+  }
   updateTriggerSliderRange();
   updateGrid();
   updateTriggerOverlay();
+  updateAcquisitionInfo();
 
   if (typeof window.LABSOFT_setAcquisition === "function") {
     try {
@@ -385,6 +539,7 @@ function stopAcquisitionStream(statusText) {
   }
   runState.running = false;
   runState.singleArmed = false;
+  runState.resumeStreamOnConnect = false;
   updateRunButtonUi();
   setTriggerStatus(statusText || "Stopped");
 }
@@ -566,6 +721,12 @@ const packetMetrics = {
   rateMismatch: 0
 };
 
+const connectionState = {
+  connected: false,
+  detail: "Connecting",
+  attempt: 0
+};
+
 function serverModeFromFlags(flags) {
   return flags & 0x2 ? "DMA" : "single";
 }
@@ -579,6 +740,9 @@ function setLiveVrefFromMilliVolts(vrefMv) {
 }
 
 function formatRttMs(rttMs, live) {
+  if (!connectionState.connected) {
+    return "Disconnected";
+  }
   if (!(rttMs > 0) || !Number.isFinite(rttMs)) {
     return "--";
   }
@@ -609,6 +773,9 @@ function ingestServerStatus(status) {
   if (!status) {
     return;
   }
+  markConnectionAlive("Connected");
+  const prevAppliedRate = serverMetrics.appliedRate;
+  const prevMaxRate = serverMetrics.maxRate;
   serverMetrics.appliedRate = status.appliedRate || 0;
   serverMetrics.appliedCount = status.appliedCount || 0;
   serverMetrics.flags = status.flags || 0;
@@ -627,6 +794,18 @@ function ingestServerStatus(status) {
       typeof performance !== "undefined" ? performance.now() : Date.now();
   }
   setLiveVrefFromMilliVolts(serverMetrics.vrefMv);
+  if (prevMaxRate !== serverMetrics.maxRate && serverMetrics.maxRate > 0) {
+    startDisplayWindowAnimation();
+    updateGrid();
+    refreshPlotRender();
+  } else if (
+    !isDisplayZoomMode() &&
+    serverMetrics.appliedRate > 0 &&
+    prevAppliedRate !== serverMetrics.appliedRate
+  ) {
+    updateGrid();
+    refreshDisplayFromLastFrame();
+  }
   updateAcquisitionInfo();
 }
 
@@ -660,37 +839,184 @@ function ingestPacketMetrics(metrics) {
   updateAcquisitionInfo();
 }
 
+function coerceConnected(value) {
+  return value === true || value === 1 || value === "true";
+}
+
+function normalizeConnectionStatus(a, b, c) {
+  if (typeof a === "boolean" || typeof a === "number" || a === "true" || a === "false") {
+    return {
+      connected: coerceConnected(a),
+      detail: typeof b === "string" ? b : "",
+      attempt: Number(c) || 0
+    };
+  }
+  if (a && typeof a === "object") {
+    let connected = a.connected;
+    let detail = a.detail;
+    let attempt = a.attempt;
+    if (typeof a.get === "function") {
+      if (connected === undefined) {
+        connected = a.get("connected");
+      }
+      if (detail === undefined) {
+        detail = a.get("detail");
+      }
+      if (attempt === undefined) {
+        attempt = a.get("attempt");
+      }
+    }
+    return {
+      connected: coerceConnected(connected),
+      detail: detail != null ? String(detail) : "",
+      attempt: Number(attempt) || 0
+    };
+  }
+  return { connected: false, detail: "", attempt: 0 };
+}
+
+function markConnectionAlive(detail) {
+  connectionState.connected = true;
+  if (detail) {
+    connectionState.detail = detail;
+  } else if (!connectionState.detail || connectionState.detail === "Connecting") {
+    connectionState.detail = "Connected";
+  }
+}
+
+function formatConnectionStatus() {
+  if (connectionState.connected) {
+    return "Online";
+  }
+  if (connectionState.detail) {
+    return connectionState.detail;
+  }
+  return connectionState.attempt > 0 ? `Reconnecting (${connectionState.attempt})` : "Offline";
+}
+
+function restoreTriggerStatusAfterConnect() {
+  const mode = triggerControls.mode ? triggerControls.mode.value : "None";
+  if (mode === "None") {
+    setTriggerStatus(runState.singleArmed ? "Single run" : "Free run");
+  } else if (mode === "Single") {
+    setTriggerStatus(runState.singleArmed ? "Single armed" : "Single ready");
+  } else if (mode === "Normal") {
+    setTriggerStatus(triggerState.waitingForTrigger ? "Waiting (Normal)" : "Screen (Normal)");
+  } else {
+    setTriggerStatus("Repeated (Auto)");
+  }
+}
+
+function markConnectionLost() {
+  serverMetrics.pingLive = false;
+  serverMetrics.rttMs = 0;
+  ingestFpsValue = 0;
+  ingestFpsCount = 0;
+  ingestFpsLastSampleTime = 0;
+}
+
+function resumeOscilloscopeAfterReconnect() {
+  runState.resumeStreamOnConnect = false;
+  runState.running = true;
+
+  if (isStreamStopped() && acquisitionControls.rate && runState.lastRunningRateLabel) {
+    acquisitionControls.rate.value = runState.lastRunningRateLabel;
+    applyAcquisitionSettings();
+    syncTimePerDivFromRate();
+  }
+
+  ensureFrameBufferCapacity(getMaxDisplaySampleCount() + 1);
+  if (isNoneTriggerMode()) {
+    resetNoneTriggerViewAnchor();
+  } else {
+    resetTriggerState();
+  }
+  updateTriggerSliderRange();
+  updateGrid();
+  updateTriggerOverlay();
+
+  if (typeof window.LABSOFT_setAcquisition === "function") {
+    try {
+      window.LABSOFT_setAcquisition(getSampleRate(), getAcquisitionSampleCount());
+    } catch (err) {
+      // WASM onopen also resumes streaming when the socket comes back.
+    }
+  }
+
+  runState.lastRunningSampleRate = getSampleRate();
+  updateRunButtonUi();
+  restoreTriggerStatusAfterConnect();
+  updateAcquisitionInfo();
+}
+
+function ingestConnectionStatus(status, detail, attempt) {
+  const parsed = normalizeConnectionStatus(status, detail, attempt);
+  connectionState.connected = parsed.connected;
+  connectionState.detail = parsed.detail;
+  connectionState.attempt = parsed.attempt;
+  if (connectionState.connected) {
+    if (runState.resumeStreamOnConnect || (runState.running && !isStreamStopped())) {
+      resumeOscilloscopeAfterReconnect();
+    } else {
+      restoreTriggerStatusAfterConnect();
+    }
+  } else {
+    markConnectionLost();
+    if (runState.running && !isStreamStopped()) {
+      runState.resumeStreamOnConnect = true;
+      if (acquisitionControls.rate) {
+        runState.lastRunningRateLabel = acquisitionControls.rate.value;
+      }
+      runState.lastRunningSampleRate = getSampleRate();
+      setTriggerStatus(formatConnectionStatus());
+    }
+  }
+  updateAcquisitionInfo();
+}
+
 window.ingestServerStatus = ingestServerStatus;
 window.ingestPacketMetrics = ingestPacketMetrics;
 window.ingestLivePing = ingestLivePing;
+window.ingestConnectionStatus = ingestConnectionStatus;
 
 function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
     return;
   }
   const sampleCount = getAcquisitionSampleCount();
-  const configuredRate = getSampleRate();
-  const deviceRate = getDeviceSampleRate();
+  const requestedRate = getRequestedRateHz();
+  const appliedRate = getAppliedRateHz() || requestedRate;
+  const maxRate = getMaxRateHz();
+  const displayRate = getDisplayRateHz();
   const nominalDisplay = getVisibleSampleCount();
   const effectiveDisplay = getDisplayRenderCount(nominalDisplay);
   const maxDisplay = getMaxDisplaySampleCount();
   const headroom = Math.max(0, sampleCount - maxDisplay);
-  const captureSeconds = deviceRate > 0 ? sampleCount / deviceRate : 0;
-  const windowSeconds = configuredRate > 0 ? (effectiveDisplay - 1) / configuredRate : 0;
-  const effectiveTimePerDiv = windowSeconds / horizontalDivisions;
-  const rateMismatch =
-    configuredRate > 0 &&
-    deviceRate > 0 &&
-    Math.abs(configuredRate - deviceRate) > Math.max(1, configuredRate * 0.02);
-  const captureRateText = rateMismatch
-    ? `${formatSamplingRate(deviceRate)} (requested ${formatSamplingRate(configuredRate)})`
-    : formatSamplingRate(deviceRate);
+  const captureSeconds = appliedRate > 0 ? sampleCount / appliedRate : 0;
+  const displayWindowSeconds = getAnimatedCaptureWindowUs() / 1e6;
+  const visibleWindowSeconds = displayRate > 0 ? (effectiveDisplay - 1) / displayRate : 0;
+  const effectiveTimePerDiv = visibleWindowSeconds / horizontalDivisions;
+  const displayZoom = isDisplayZoomMode();
+  let captureRateText;
+  if (displayZoom) {
+    captureRateText =
+      `${formatSamplingRate(appliedRate)} (display ${formatSamplingRate(requestedRate)}, hw max ${formatSamplingRate(maxRate || appliedRate)})`;
+  } else {
+    const rateMismatch =
+      requestedRate > 0 &&
+      appliedRate > 0 &&
+      Math.abs(requestedRate - appliedRate) > Math.max(1, requestedRate * 0.02);
+    captureRateText = rateMismatch
+      ? `${formatSamplingRate(appliedRate)} (requested ${formatSamplingRate(requestedRate)})`
+      : formatSamplingRate(appliedRate);
+  }
   const dropsText = String(Math.max(serverMetrics.drops, packetMetrics.drops));
   const overrunsText = String(Math.max(serverMetrics.overruns, packetMetrics.overruns));
 
   acquisitionInfo.textContent =
-    `Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(captureSeconds)}` +
-    `   |   Display window: ${effectiveDisplay} samples (${formatDuration(windowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
+    `Server: ${formatConnectionStatus()}` +
+    `   |   Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(displayZoom ? displayWindowSeconds : captureSeconds)}` +
+    `   |   Display window: ${effectiveDisplay} samples (${formatDuration(visibleWindowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
     `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
     `   |   Ingest: ${formatFpsValue(ingestFpsValue)} fps` +
     `   |   Display: ${formatFpsValue(displayFpsValue)} fps` +
@@ -729,6 +1055,12 @@ const color2 = new WebglPlotBundle.ColorRGBA(0, 0.808, 0.784, 1);
 let line1 = null;
 let line2 = null;
 let plotPointCount = 0;
+let lastRenderedCh1 = null;
+let lastRenderedCh2 = null;
+const scopeCursorEl = document.getElementById("Scope_Cursor");
+const scopeCursorLine = scopeCursorEl ? scopeCursorEl.querySelector(".scope_cursor_line") : null;
+const scopeCursorReadout = scopeCursorEl ? scopeCursorEl.querySelector(".scope_cursor_readout") : null;
+const scopeCursor = { active: false, fraction: 0.5 };
 
 const ch1Controls = {
   enable: document.getElementById("Ch1_Enable"),
@@ -795,6 +1127,7 @@ const triggerState = {
 const runState = {
   running: true,
   singleArmed: false,
+  resumeStreamOnConnect: false,
   lastRunningRateLabel: "40 kHz",
   lastRunningSampleRate: 40000
 };
@@ -823,6 +1156,7 @@ const nextFrameBuffer = {
   length: 0,
   sourceCount: 0,
   subSampleOffset: 0,
+  triggerFractionInWindow: 0.5,
   sequence: 0,
   ready: false
 };
@@ -955,8 +1289,9 @@ function syncTimePerDivFromRate() {
 function onSamplingRateCommitted() {
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
+  startDisplayWindowAnimation();
   updateGrid();
-  refreshDisplayFromLastFrame();
+  refreshPlotRender();
   updateAcquisitionInfo();
   saveAcquisitionSettings();
   scheduleStreamApply();
@@ -993,7 +1328,7 @@ function offsetSamplesToMarkerFraction(offsetSamples) {
 
 function getHorizontalOffsetSamples() {
   const offsetSeconds = parseTimeValue(hOffsetControl ? hOffsetControl.value : "0 s");
-  const sampleRate = getTimebaseSampleRate();
+  const sampleRate = getTriggerSampleRateHz();
   if (!(sampleRate > 0) || !Number.isFinite(offsetSeconds)) {
     return 0;
   }
@@ -1004,15 +1339,9 @@ function getDragVisibleSampleSpan() {
   return getNominalSampleSpan();
 }
 
-// Snap the marker to the nearest Time/div grid using screen fractions.
-function snapMarkerFractionToGrid(target) {
-  const gridIndex = Math.max(0, Math.min(horizontalDivisions, Math.round(target * horizontalDivisions)));
-  return gridIndex / horizontalDivisions;
-}
-
 function applyHorizontalOffsetFromMarkerFraction(target) {
   const offsetSamples = fractionToOffsetSamples(target);
-  const sampleRate = getTimebaseSampleRate();
+  const sampleRate = getTriggerSampleRateHz();
   if (sampleRate > 0 && hOffsetControl) {
     hOffsetControl.value = formatOffsetTime(offsetSamples / sampleRate);
   }
@@ -1060,7 +1389,7 @@ function syncHorizontalOffsetFromAchievedPlacement(preTriggerSamples, triggerInd
   if (!hOffsetControl || document.activeElement === hOffsetControl || Number.isFinite(forcedMarkerFraction)) {
     return;
   }
-  const sampleRate = getTimebaseSampleRate();
+  const sampleRate = getTriggerSampleRateHz();
   if (!(sampleRate > 0)) {
     return;
   }
@@ -1268,6 +1597,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   if (frameView.getUint32(0, false) !== 0x41444353) {
     return;
   }
+  markConnectionAlive("Connected");
 
   const packetSampleRate = frameView.getUint32(4, false);
   if (packetSampleRate > 0) {
@@ -1380,7 +1710,7 @@ function ingestWebSocketFrame(arrayBuffer) {
     hOffsetSamples,
     renderCount,
     sourceLength,
-    mode === "None" ? null : forcedMarkerFraction
+    Number.isFinite(forcedMarkerFraction) ? forcedMarkerFraction : null
   );
   startIndexFloat = placement.windowStartFloat;
   const effectiveRender = placement.effectiveRender;
@@ -1395,12 +1725,6 @@ function ingestWebSocketFrame(arrayBuffer) {
   lastSubSampleOffset = subSampleOffset;
   sampleOffset = hOffsetSamples;
   syncHorizontalOffsetFromAchievedPlacement(preTriggerSamples, triggerIndex, startIndexFloat, effectiveRender);
-  if (mode !== "None" && Number.isFinite(forcedMarkerFraction) && lastVisibleSampleCount > 1) {
-    const actualFraction = lastTriggerIndexInWindow / (lastVisibleSampleCount - 1);
-    if (Math.abs(actualFraction - forcedMarkerFraction) <= 0.5 / horizontalDivisions) {
-      forcedMarkerFraction = null;
-    }
-  }
   if (triggered || mode === "None") {
     lastGoodWindowStartIndex = Math.min(Math.max(0, startIndexFloat), maxStartIndex);
   }
@@ -1419,6 +1743,8 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.length = effectiveRender;
   nextFrameBuffer.sourceCount = copyCount;
   nextFrameBuffer.subSampleOffset = subSampleOffset;
+  nextFrameBuffer.triggerFractionInWindow =
+    effectiveRender > 1 ? (triggerIndex - startIndexFloat) / (effectiveRender - 1) : getTriggerPositionFraction();
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
@@ -1468,6 +1794,49 @@ function resampleWindow(source, windowSampleCount, startOffset, availableCount, 
   return output;
 }
 
+// Display zoom: shorter display-time span anchored at the trigger fraction so the
+// marker, axis labels, and waveform stay aligned.
+function resampleWindowDisplayZoom(
+  source,
+  subOffset,
+  availableCount,
+  targetCount,
+  windowSampleCount,
+  displayRate,
+  appliedRate,
+  triggerFraction
+) {
+  const output = new Float32Array(targetCount);
+  if (targetCount <= 0 || availableCount <= 0 || windowSampleCount <= 0) {
+    return output;
+  }
+  if (!(displayRate > 0) || !(appliedRate > 0)) {
+    return resampleWindow(source, windowSampleCount, subOffset, availableCount, targetCount);
+  }
+  const windowSpan = Math.max(1, windowSampleCount - 1);
+  const maxSourceIndex = availableCount - 1;
+  const maxTargetIndex = Math.max(1, targetCount - 1);
+  const anchorFraction = Math.max(0, Math.min(1, triggerFraction));
+  const visibleSpanDisplaySec = windowSpan / displayRate;
+
+  for (let i = 0; i < targetCount; i++) {
+    const plotFraction = i / maxTargetIndex;
+    const relativeIndex =
+      anchorFraction * windowSpan + (plotFraction - anchorFraction) * visibleSpanDisplaySec * appliedRate;
+    let position = subOffset + relativeIndex;
+    if (position < 0) {
+      position = 0;
+    } else if (position > maxSourceIndex) {
+      position = maxSourceIndex;
+    }
+    const lowerIndex = Math.floor(position);
+    const upperIndex = Math.min(maxSourceIndex, lowerIndex + 1);
+    const fraction = position - lowerIndex;
+    output[i] = source[lowerIndex] + (source[upperIndex] - source[lowerIndex]) * fraction;
+  }
+  return output;
+}
+
 function renderFrameBuffer(frame) {
   const windowSampleCount = Math.max(1, frame.length);
   const availableCount = Math.min(frame.sourceCount || frame.length, frame.ch1.length, frame.ch2.length);
@@ -1476,14 +1845,33 @@ function renderFrameBuffer(frame) {
   }
   ensurePlotLines();
   const subOffset = Number.isFinite(frame.subSampleOffset) ? frame.subSampleOffset : 0;
-  const resampledCh1 = resampleWindow(frame.ch1, windowSampleCount, subOffset, availableCount, plotPointCount);
-  const resampledCh2 = resampleWindow(frame.ch2, windowSampleCount, subOffset, availableCount, plotPointCount);
+  let resampledCh1;
+  let resampledCh2;
+  if (needsDisplayZoomResample()) {
+    const displayRate = getEffectiveDisplayRateHz();
+    const appliedRate = getTriggerSampleRateHz();
+    const triggerFraction = getTriggerFractionInFrame(frame);
+    resampledCh1 = resampleWindowDisplayZoom(
+      frame.ch1, subOffset, availableCount, plotPointCount, windowSampleCount, displayRate, appliedRate, triggerFraction
+    );
+    resampledCh2 = resampleWindowDisplayZoom(
+      frame.ch2, subOffset, availableCount, plotPointCount, windowSampleCount, displayRate, appliedRate, triggerFraction
+    );
+  } else {
+    resampledCh1 = resampleWindow(frame.ch1, windowSampleCount, subOffset, availableCount, plotPointCount);
+    resampledCh2 = resampleWindow(frame.ch2, windowSampleCount, subOffset, availableCount, plotPointCount);
+  }
+  lastRenderedCh1 = resampledCh1;
+  lastRenderedCh2 = resampledCh2;
   for (let i = 0; i < plotPointCount; i++) {
     line1.setY(i, channelConfig.ch1.enabled ? voltsToY(resampledCh1[i], channelConfig.ch1) : 0);
     line2.setY(i, channelConfig.ch2.enabled ? voltsToY(resampledCh2[i], channelConfig.ch2) : 0);
   }
   line1.visible = channelConfig.ch1.enabled;
   line2.visible = channelConfig.ch2.enabled;
+  if (scopeCursor.active) {
+    updateScopeCursorUi();
+  }
 }
 
 function getTriggerLevelVolts() {
@@ -1574,24 +1962,23 @@ function updateTriggerOverlay() {
   if (marker) {
     marker.style.top = `${Math.max(0, Math.min(100, percentTop))}%`;
     if (mode === "None") {
-      // None: fixed right-edge level triangle at 0 V (display only).
-      marker.style.display = "block";
-      marker.classList.add("triangle-only", "fixed");
+      marker.style.display = "none";
+      marker.classList.remove("triangle-only", "fixed", "trigger-start");
     } else {
       marker.style.display = "block";
-      marker.classList.remove("triangle-only", "fixed");
+      marker.classList.remove("triangle-only", "fixed", "trigger-start");
     }
-    marker.classList.remove("trigger-start");
     marker.style.removeProperty("--trigger-start-left");
   }
   if (positionMarker) {
     positionMarker.style.left = `${startLeftPercent}%`;
     if (mode === "None") {
-      // None: hide vertical trigger line and down-pointing triangle.
-      positionMarker.classList.remove("visible", "triangle-only");
+      // None: top triangle handle only (no vertical dashed line) for Horizontal Offset.
+      positionMarker.classList.add("visible", "offset-handle-only");
+      positionMarker.classList.remove("triangle-only");
     } else {
       positionMarker.classList.add("visible");
-      positionMarker.classList.remove("triangle-only");
+      positionMarker.classList.remove("offset-handle-only", "triangle-only");
     }
   }
   if (valueLabel) {
@@ -1904,9 +2291,12 @@ function updateAxisLabels() {
 
   if (xLabels) {
     xLabels.innerHTML = "";
-    const sampleRate = getAxisLabelSampleRate();
     const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
-    const actualSpanSeconds = sampleRate > 0 ? (visibleSamples - 1) / sampleRate : 0;
+    const actualSpanSeconds = getPlotVisibleSpanSeconds();
+    const sampleRate =
+      actualSpanSeconds > 0
+        ? (visibleSamples - 1) / actualSpanSeconds
+        : getAxisLabelSampleRate();
     const unitInfo = chooseTimeUnit(actualSpanSeconds || 1e-6);
     const triggerFraction = getTriggerPositionFraction();
     const centerIndex = horizontalDivisions / 2;
@@ -2216,8 +2606,9 @@ setupScopeField(timePerDivControl, function () {
   syncRateFromTimePerDiv();
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
+  startDisplayWindowAnimation();
   updateGrid();
-  refreshDisplayFromLastFrame();
+  refreshPlotRender();
   updateAcquisitionInfo();
   saveAcquisitionSettings();
   scheduleStreamApply();
@@ -2237,6 +2628,9 @@ setupScopeField(hOffsetControl, function () {
 setupScopeField(acquisitionControls.samples, function () {
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
+  startDisplayWindowAnimation();
+  updateGrid();
+  refreshPlotRender();
   updateAcquisitionInfo();
   saveAcquisitionSettings();
   scheduleStreamApply();
@@ -2332,10 +2726,122 @@ function fractionFromPlotClientX(clientX) {
   return (clientX - rect.left) / rect.width;
 }
 
-function applyTriggerStartPan(target, snapToGrid) {
-  if (snapToGrid) {
-    target = snapMarkerFractionToGrid(target);
+function isScopeCursorTriggerTarget(target) {
+  return !!(target && target.closest && target.closest(".trigger_level_marker, .trigger_position_marker"));
+}
+
+function interpolateSampleArray(arr, position) {
+  if (!arr || arr.length <= 0) {
+    return NaN;
   }
+  const maxIndex = arr.length - 1;
+  let pos = position;
+  if (pos < 0) {
+    pos = 0;
+  } else if (pos > maxIndex) {
+    pos = maxIndex;
+  }
+  const lower = Math.floor(pos);
+  const upper = Math.min(maxIndex, lower + 1);
+  const frac = pos - lower;
+  return arr[lower] + (arr[upper] - arr[lower]) * frac;
+}
+
+function measureAtPlotFraction(fraction) {
+  const f = Math.max(0, Math.min(1, fraction));
+  if (!lastRenderedCh1 || !lastRenderedCh2 || plotPointCount <= 0) {
+    return { ch1V: NaN, ch2V: NaN, timeSeconds: NaN };
+  }
+  const plotIndex = f * Math.max(1, plotPointCount - 1);
+  const rawCh1 = interpolateSampleArray(lastRenderedCh1, plotIndex);
+  const rawCh2 = interpolateSampleArray(lastRenderedCh2, plotIndex);
+  const ch1V = toDisplayedVolts(rawCh1, channelConfig.ch1);
+  const ch2V = toDisplayedVolts(rawCh2, channelConfig.ch2);
+
+  const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+  const actualSpanSeconds = getPlotVisibleSpanSeconds();
+  const sampleRate =
+    actualSpanSeconds > 0
+      ? (visibleSamples - 1) / actualSpanSeconds
+      : getAxisLabelSampleRate();
+  const triggerSampleIndex = Number.isFinite(triggerState.lastTriggerIndex)
+    ? triggerState.lastTriggerIndex
+    : 0;
+  const windowStart = Number.isFinite(lastWindowStartIndex) ? lastWindowStartIndex : 0;
+  const sampleAtScreen = windowStart + f * (visibleSamples - 1);
+  const samplesFromTrigger = sampleAtScreen - triggerSampleIndex;
+  const timeSeconds = sampleRate > 0 ? samplesFromTrigger / sampleRate : NaN;
+  return { ch1V, ch2V, timeSeconds };
+}
+
+function formatCursorTime(seconds) {
+  if (!Number.isFinite(seconds)) {
+    return "--";
+  }
+  const unitInfo = chooseTimeUnit(Math.abs(seconds) || 1e-6);
+  return `${toSignificant(seconds / unitInfo.unitScale, 4)} ${unitInfo.unit}`;
+}
+
+function formatCursorVolts(v) {
+  if (!Number.isFinite(v)) {
+    return "--";
+  }
+  return `${formatNumber(v)} V`;
+}
+
+function updateScopeCursorUi() {
+  if (!scopeCursorEl || !scopeCursorLine || !scopeCursorReadout) {
+    return;
+  }
+  if (!scopeCursor.active) {
+    scopeCursorEl.hidden = true;
+    scopeCursorEl.classList.remove("is-active");
+    if (plotArea) {
+      plotArea.classList.remove("scope_cursor_active");
+    }
+    return;
+  }
+  scopeCursorEl.hidden = false;
+  scopeCursorEl.classList.add("is-active");
+  if (plotArea) {
+    plotArea.classList.add("scope_cursor_active");
+  }
+
+  const f = scopeCursor.fraction;
+  scopeCursorLine.style.left = `${f * 100}%`;
+
+  const m = measureAtPlotFraction(f);
+  scopeCursorReadout.innerHTML =
+    `<span class="scope_cursor_ch1">CH1: ${formatCursorVolts(m.ch1V)}</span>` +
+    `<span class="scope_cursor_sep"> | </span>` +
+    `<span class="scope_cursor_ch2">CH2: ${formatCursorVolts(m.ch2V)}</span>` +
+    `<span class="scope_cursor_sep"> | </span>` +
+    `<span class="scope_cursor_time">t: ${formatCursorTime(m.timeSeconds)}</span>`;
+
+  scopeCursorReadout.style.left = `${f * 100}%`;
+  if (f > 0.72) {
+    scopeCursorReadout.style.transform = "translate(calc(-100% - 8px), 0)";
+  } else {
+    scopeCursorReadout.style.transform = "translate(8px, 0)";
+  }
+}
+
+function setScopeCursorFraction(fraction) {
+  scopeCursor.fraction = Math.max(0, Math.min(1, fraction));
+  updateScopeCursorUi();
+}
+
+function showScopeCursor(fraction) {
+  scopeCursor.active = true;
+  setScopeCursorFraction(fraction);
+}
+
+function hideScopeCursor() {
+  scopeCursor.active = false;
+  updateScopeCursorUi();
+}
+
+function applyTriggerStartPan(target) {
   target = Math.max(0, Math.min(1, target));
   forcedMarkerFraction = target;
   applyHorizontalOffsetFromMarkerFraction(target);
@@ -2418,8 +2924,8 @@ if (triggerControls.positionMarker && plotArea) {
   // Turn a horizontal screen fraction (0..1) into the matching Horizontal Offset
   // and move the marker there. Only the Horizontal Offset is affected; the
   // Trigger Position setting is left untouched.
-  function applyOffsetForFraction(target, snapToGrid) {
-    lastPosTarget = applyTriggerStartPan(target, snapToGrid);
+  function applyOffsetForFraction(target) {
+    lastPosTarget = applyTriggerStartPan(target);
     if (triggerControls.positionMarker) {
       triggerControls.positionMarker.style.left = `${lastPosTarget * 100}%`;
     }
@@ -2446,14 +2952,10 @@ if (triggerControls.positionMarker && plotArea) {
     window.removeEventListener("pointermove", onPosPointerMove);
     window.removeEventListener("pointerup", endPosDrag);
     window.removeEventListener("pointercancel", endPosDrag);
-    applyOffsetForFraction(lastPosTarget, true);
+    applyOffsetForFraction(lastPosTarget);
   }
 
   posMarker.addEventListener("pointerdown", function (event) {
-    const mode = triggerControls.mode ? triggerControls.mode.value : "None";
-    if (mode === "None") {
-      return;
-    }
     event.preventDefault();
     draggingPos = true;
     posMarker.classList.add("dragging");
@@ -2461,6 +2963,36 @@ if (triggerControls.positionMarker && plotArea) {
     window.addEventListener("pointermove", onPosPointerMove);
     window.addEventListener("pointerup", endPosDrag);
     window.addEventListener("pointercancel", endPosDrag);
+  });
+}
+
+if (plotArea) {
+  plotArea.addEventListener("click", function (event) {
+    if (isScopeCursorTriggerTarget(event.target)) {
+      return;
+    }
+    showScopeCursor(fractionFromPlotClientX(event.clientX));
+  });
+
+  plotArea.addEventListener("pointermove", function (event) {
+    if (!scopeCursor.active) {
+      return;
+    }
+    if (event.buttons !== 0) {
+      return;
+    }
+    if (isScopeCursorTriggerTarget(event.target)) {
+      return;
+    }
+    setScopeCursorFraction(fractionFromPlotClientX(event.clientX));
+  });
+
+  plotArea.addEventListener("dblclick", function (event) {
+    if (isScopeCursorTriggerTarget(event.target)) {
+      return;
+    }
+    hideScopeCursor();
+    event.preventDefault();
   });
 }
 
@@ -2478,6 +3010,7 @@ if (typeof ResizeObserver !== "undefined" && (plotArea || canvas)) {
 }
 
 function newFrame() {
+  tickDisplayWindowAnimation();
   // Safety net: if the box size changed without firing a resize/observer event
   // in time, correct the backing store before drawing so nothing is stretched.
   resizeScopeIfNeeded();
