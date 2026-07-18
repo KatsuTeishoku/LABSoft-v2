@@ -73,6 +73,8 @@
 // TX pattern: MOSI HIGH (0xFFFF) for first 16 bits, MOSI LOW (0x0000) for next 16 bits
 // This selects ADC_1 during first half, ADC_2 during second half via your NAND gates
 #define DUAL_ADC_TX_PATTERN  0xFFFF0000
+// Polled SPI writes bytes {FF,FF,00,00}; DMA 32-bit FIFO sends MSB-byte of the word first
+#define DUAL_ADC_DMA_TX      DUAL_ADC_TX_PATTERN
 
 // ADC voltage reference (3.3V or 5.0V for ADS7883)
 #define ADC_VREF        5.0
@@ -101,6 +103,7 @@
 #define PWM_TI          (DMA_DEST_DREQ | (DMA_PWM_DREQ << 16) | DMA_WAIT_RESP)
 #define SPI_RX_TI       (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
 #define SPI_TX_TI       (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC)
+#define SPI_TX_TI_NINC  (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP)
 
 // SPI clock frequency
 #define MIN_SPI_FREQ    10000
@@ -542,7 +545,7 @@ float test_pwm_frequency(MEM_MAP *mp)
 
 typedef struct {
     DMA_CB cbs[NUM_CBS];
-    uint32_t samp_size, pwm_val, adc_csd, txd[2];
+    uint32_t samp_size, pwm_val, adc_csd, tx_word;
     volatile uint32_t usecs[2], states[2], rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
 } ADC_DMA_DATA;
 
@@ -551,35 +554,36 @@ void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
 {
     ADC_DMA_DATA *dp=mp->virt;
     ADC_DMA_DATA dma_data = {
-        .samp_size = 4,  // 4 bytes per sample (32 bits for dual ADC)
+        .samp_size = 4,
         .pwm_val = pwm_range,
-        .txd = {DUAL_ADC_TX_PATTERN, DUAL_ADC_TX_PATTERN},  // MOSI: 0xFFFF0000
+        .tx_word = DUAL_ADC_DMA_TX,
         .adc_csd = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM,
         .usecs = {0, 0}, .states = {0, 0}, .rxd1 = {0}, .rxd2 = {0},
         .cbs = {
-        // Rx input: read data from usec clock and SPI, into 2 ping-pong buffers
             {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[0]),  4, 0, CBS(1), 0}, // 0
             {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd1), nsamp*4, 0, CBS(2), 0}, // 1
             {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[0]), 4, 0, CBS(3), 0}, // 2
             {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[1]),  4, 0, CBS(4), 0}, // 3
             {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd2), nsamp*4, 0, CBS(5), 0}, // 4
             {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[1]), 4, 0, CBS(0), 0}, // 5
-        // Tx output: 32-bit pattern for dual ADC (MOSI HIGH then LOW)
-            {SPI_TX_TI, MEM(mp, dp->txd),          REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
-        // PWM ADC trigger: wait for PWM, set sample length, trigger SPI
-            {PWM_TI,    MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
-            {PWM_TI,    MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
-            {PWM_TI,    MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
+            {SPI_TX_TI_NINC, MEM(mp, &dp->tx_word), REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
+            {PWM_TI, MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
+            {PWM_TI, MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
+            {PWM_TI, MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
         }
     };
     if (single)                                 // If single-shot, stop after first Rx block
         dma_data.cbs[2].next_cb = 0;
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
     memcpy(dp, &dma_data, sizeof(dma_data));    // Copy DMA data into uncached memory
     init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);   // Initialise PWM, with DMA
     *REG32(pwm_regs, PWM_DMAC) = PWM_DMAC_ENAB | PWM_ENAB;
     *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (8<<8) | 1;  // Set DMA priorities
-    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs
-    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs once
+    *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;         // DMA-friendly idle (TA clear)
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA (must be before PWM)
     start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);  // Start SPI Rx DMA
     start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);  // Start PWM DMA, for SPI trigger
 }
@@ -630,6 +634,9 @@ void adc_stream_wait(void)
 void adc_stream_stop(void)
 {
     stop_pwm();
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
 }
 
 // Fetch samples from ADC buffer, return comma-delimited values for both ADCs
