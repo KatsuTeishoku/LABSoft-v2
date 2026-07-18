@@ -9,10 +9,13 @@
 // sudo ./rpi_adc_stream -b (buffer info)
 // sudo ./rpi_adc_stream_web -c -b (continuous + buffer info)
 
-// libwebsockets (-G # = target UI fps, -O = print, -D = DMA, single-SPI is default)
+// libwebsockets (-G # = target UI fps, -O = print)
+//   default / -W     : polled single-SPI (accurate dual ADS7883)
+//   -D / -W -D       : paced polled batch (same SPI, batched)
+//   -H / -W -H       : hardware DMA demo (iosoft PWM+SPI DMA; timing OK, data invalid)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -O
-// sudo ./rpi_adc_stream_web -W -N 2000 -G 15 -O
-// sudo ./rpi_adc_stream_web -W -N 2000 -R 60000 -D -O
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -D -O
+// sudo ./rpi_adc_stream_web -N 100 -R 20000 -H
 //
 // Wire protocol (backward compatible with LABSoft ADCS/ADCC v1):
 //   Data:  [WS_DATA_HDR 16B][samples N*4B][optional WS_DATA_TRAILER 32B]
@@ -37,10 +40,11 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.30"
+#define VERSION "0.40"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
-#define MAX_SAMPLE_RATE 200000  // Max sample rate - 200 kHz
+#define MAX_SAMPLE_RATE 200000  // Protocol / UI upper bound (client may request up to this)
+#define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
 
 // PWM definitions: divisor, and reload value
 #define PWM_FREQ        1000000  // 1 MHz PWM for high-speed sampling
@@ -68,6 +72,8 @@
 // TX pattern: MOSI HIGH (0xFFFF) for first 16 bits, MOSI LOW (0x0000) for next 16 bits
 // This selects ADC_1 during first half, ADC_2 during second half via your NAND gates
 #define DUAL_ADC_TX_PATTERN  0xFFFF0000
+// Polled SPI writes bytes {FF,FF,00,00}; DMA 32-bit FIFO sends MSB-byte of the word first
+#define DUAL_ADC_DMA_TX      DUAL_ADC_TX_PATTERN
 
 // ADC voltage reference (3.3V or 5.0V for ADS7883)
 #define ADC_VREF        5.0
@@ -96,11 +102,14 @@
 #define PWM_TI          (DMA_DEST_DREQ | (DMA_PWM_DREQ << 16) | DMA_WAIT_RESP)
 #define SPI_RX_TI       (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
 #define SPI_TX_TI       (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC)
+#define SPI_TX_TI_NINC  (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP)
 
 // SPI clock frequency
 #define MIN_SPI_FREQ    10000
 #define MAX_SPI_FREQ    1000000  // 1 MHz
 #define SPI_FREQ        1000000  // 1 MHz
+/* dual ADS7883: 32 SPI clocks per dual sample @ SPI_FREQ */
+#define HW_MAX_SAMPLE_RATE (SPI_FREQ / 32)
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -235,6 +244,7 @@ int sample_rate_set;
 int ws_single;
 int ws_force_dma;
 int ws_force_single;
+int hw_dma;                     // -H: iosoft hardware PWM+SPI DMA (professor demo)
 
 typedef struct {
     uint32_t last_seq;
@@ -267,6 +277,8 @@ static uint32_t ws_last_rtt_1e4_ms;
 static uint32_t ws_exec_times[MAX_SAMPS];
 static int ws_mode_pending;
 static int ws_next_single;
+static uint32_t ws_requested_rate;   /* last SET request (may exceed HW max) */
+static uint32_t ws_achieved_rate;     /* measured from last completed batch */
 
 void terminate(int sig);
 void map_devices(void);
@@ -275,12 +287,15 @@ int adc_get_sample(int chan);
 void adc_get_dual_sample(uint16_t *adc1_val, uint16_t *adc2_val);
 float test_pwm_frequency(MEM_MAP *mp);
 float test_spi_frequency(MEM_MAP *mp);
+int test_adc_dma_single(MEM_MAP *mp, uint32_t *raw_out);
+void adc_dma_capture_paced(MEM_MAP *mp, int nsamp);
 void adc_dma_init(MEM_MAP *mp, int ns, int single);
 void adc_stream_start(void);
 void adc_stream_wait(void);
 void adc_stream_stop(void);
 int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
 int adc_stream_ws(MEM_MAP *mp, int nsamp);
+int adc_stream_ws_dma(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_single(int nsamp);
 void dma_wait(int chan);
 void do_streaming(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
@@ -294,6 +309,7 @@ void spi_clear(void);
 void spi_cs(int set);
 void spi_xfer(uint8_t *txd, uint8_t *rxd, int len);
 void spi_disable(void);
+void spi_reset_polled(void);
 void disp_spi(void);
 void disp_buffer_info(int nsamp);
 int ws_start(int port);
@@ -390,6 +406,76 @@ static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
     fflush(stdout);
 }
 
+static uint32_t ws_clamp_applied_rate(uint32_t rate)
+{
+    if (rate > HW_MAX_SAMPLE_RATE)
+        return(HW_MAX_SAMPLE_RATE);
+    return(rate);
+}
+
+static uint32_t ws_measure_achieved_rate(uint32_t nsamp, uint32_t batch_us)
+{
+    if (batch_us == 0 || nsamp == 0)
+        return(0);
+    return((uint32_t)((uint64_t)nsamp * 1000000ull / batch_us));
+}
+
+static void ws_apply_settings_now(uint32_t rate, uint32_t count, uint32_t flags)
+{
+    int rate_changed = 0, count_changed = 0, mode_changed = 0;
+    uint32_t mode_flags = flags & (WS_CTRL_FLAG_CONTINUOUS | WS_CTRL_FLAG_DMA |
+                                   WS_CTRL_FLAG_SINGLE);
+
+    /* Ping: SET with want-ACK only — reply STATUS, do not restart capture. */
+    if (flags == WS_CTRL_FLAG_WANT_ACK)
+        return;
+
+    if (rate > 0)
+    {
+        uint32_t applied = ws_clamp_applied_rate(rate);
+
+        ws_requested_rate = rate;
+        if (applied != sample_rate)
+            rate_changed = 1;
+        sample_rate = applied;
+        ws_next_sample_rate = applied;
+        if (rate > applied)
+            fprintf(stderr, "SET rate %u clamped to hardware max %u Hz\n", rate, applied);
+    }
+    if (count > 0)
+    {
+        if (count != sample_count)
+            count_changed = 1;
+        sample_count = count;
+        ws_next_sample_count = count;
+    }
+
+    if (mode_flags)
+    {
+        ws_next_flags = flags;
+        if (flags & WS_CTRL_FLAG_CONTINUOUS)
+            continuous = 1;
+        if (flags & WS_CTRL_FLAG_SINGLE)
+        {
+            ws_next_single = 1;
+            ws_mode_pending = 1;
+            mode_changed = 1;
+        }
+        else if (flags & WS_CTRL_FLAG_DMA)
+        {
+            ws_next_single = 0;
+            ws_mode_pending = 1;
+            mode_changed = 1;
+        }
+    }
+
+    if (sample_rate > 0 && (rate_changed || count_changed))
+        pwm_range = (PWM_FREQ * 2) / sample_rate;
+
+    if (rate_changed || count_changed || mode_changed)
+        ws_ctrl_pending = 1;
+}
+
 static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags)
 {
     if (rate > MAX_SAMPLE_RATE)
@@ -397,23 +483,10 @@ static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags)
     if (count > MAX_SAMPS)
         count = MAX_SAMPS;
 
+    if (verbose || (flags & ~WS_CTRL_FLAG_WANT_ACK))
+        fprintf(stderr, "ADCC SET rate=%u count=%u flags=0x%x\n", rate, count, flags);
     pthread_mutex_lock(&ws_ctrl_mu);
-    if (rate > 0)
-        ws_next_sample_rate = rate;
-    if (count > 0)
-        ws_next_sample_count = count;
-    ws_next_flags = flags;
-    if (flags & WS_CTRL_FLAG_SINGLE)
-    {
-        ws_next_single = 1;
-        ws_mode_pending = 1;
-    }
-    else if (flags & WS_CTRL_FLAG_DMA)
-    {
-        ws_next_single = 0;
-        ws_mode_pending = 1;
-    }
-    ws_ctrl_pending = 1;
+    ws_apply_settings_now(rate, count, flags);
     pthread_mutex_unlock(&ws_ctrl_mu);
 }
 
@@ -448,9 +521,14 @@ static void ws_fill_status(WS_STATUS_FRAME *st)
     pthread_mutex_unlock(&ws_mu);
     st->overruns = htonl(overrun_total);
     st->vref_mv = htonl(WS_VREF_MV);
-    st->max_rate = htonl(MAX_SAMPLE_RATE);
+    st->max_rate = htonl(HW_MAX_SAMPLE_RATE);
     st->max_samps = htonl(MAX_SAMPS);
     st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS | WS_FEAT_SINGLE_DEFAULT);
+
+    if (verbose)
+        fprintf(stderr, "STATUS appliedRate=%u appliedCount=%u maxRate=%u achievedRate=%u drops=%u overruns=%u\n",
+                sample_rate, sample_count, HW_MAX_SAMPLE_RATE, ws_achieved_rate,
+                ws_drop_total, overrun_total);
 }
 
 static int ws_ring_find(uint32_t seq, const WS_RING_SLOT **out)
@@ -775,6 +853,10 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     slot->seq = ws_publish_seq;
     pthread_mutex_unlock(&ws_mu);
 
+    if (verbose)
+        fprintf(stderr, "ADCS frame: rate=%u count=%u t0=%u period_ns=%u\n",
+                rate, count, t0_us, period_ns);
+
     if (ws_ctx)
         lws_callback_on_writable_all_protocol(ws_ctx, &ws_protocols[0]);
 }
@@ -826,12 +908,18 @@ int main(int argc, char *argv[])
             case 'R':                   // -R: sample rate (samples/sec)
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
                     fprintf(stderr, "Error: no sample rate\n");
-                else if (sample_rate > MAX_SAMPLE_RATE)
-                    fprintf(stderr, "Error: exceeded max sample rate\n");
                 else
                 {
-                    sample_rate = atoi(argv[++args]);
-                    sample_rate_set = 1;
+                    uint32_t r = (uint32_t)atoi(argv[++args]);
+                    if (r > MAX_SAMPLE_RATE)
+                        fprintf(stderr, "Error: exceeded max sample rate %u\n", MAX_SAMPLE_RATE);
+                    else
+                    {
+                        sample_rate = ws_clamp_applied_rate(r);
+                        if (r > sample_rate)
+                            fprintf(stderr, "Note: -R %u clamped to hardware max %u Hz\n", r, sample_rate);
+                        sample_rate_set = 1;
+                    }
                 }
                 break;
             case 'S':                   // -S: stream into named pipe (FIFO)
@@ -849,8 +937,11 @@ int main(int argc, char *argv[])
                     ws_target_fps_set = 1;
                 }
                 break;
-            case 'D':                   // -D: force DMA capture mode
+            case 'D':                   // -D: paced polled batch (-W or -N)
                 ws_force_dma = 1;
+                break;
+            case 'H':                   // -H: hardware DMA demo (iosoft 3-channel)
+                hw_dma = 1;
                 break;
             case 'P':                   // -P: websocket port
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
@@ -880,6 +971,9 @@ int main(int argc, char *argv[])
             }
         }
     }
+    if (hw_dma && ws_force_dma)
+        fprintf(stderr, "Note: -H hardware DMA takes precedence over -D\n");
+
     map_devices();
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
     signal(SIGINT, terminate);
@@ -892,23 +986,39 @@ int main(int argc, char *argv[])
     
     if (testmode)
     {
+        uint16_t p1, p2;
+        uint32_t draw;
+
+        spi_reset_polled();
+        adc_get_dual_sample(&p1, &p2);
+        printf("Polled dual ADC: ADC1=%u ADC2=%u\n", p1, p2);
         printf("Testing %1.3f MHz SPI frequency: ", f/1e6);
         freq = test_spi_frequency(&vc_mem);
         printf("%7.3f MHz\n", freq);
         printf("Testing %5u Hz  PWM frequency: ", sample_rate);
         freq = test_pwm_frequency(&vc_mem);
         printf("%7.3f Hz\n", freq);
+        if (test_adc_dma_single(&vc_mem, &draw))
+        {
+            printf("DMA single-shot raw=0x%08X ADC1=%u ADC2=%u\n",
+                   draw, ADC1_RAW_VAL(draw), ADC2_RAW_VAL(draw));
+        }
+        else
+            printf("DMA single-shot: no RX data (timeout)\n");
+        printf("Hardware DMA block demo: sudo ./rpi_adc_stream_web -N 100 -R 20000 -H\n");
     }
     else if (websocket_enabled)
     {
         int ws_active = 0;
-        if (!sample_rate_set && ws_target_fps > 0 && sample_count > 0)
-        {
-            uint32_t target_rate = sample_count * (uint32_t)ws_target_fps;
-            if (target_rate > MAX_SAMPLE_RATE)
-                target_rate = MAX_SAMPLE_RATE;
-            sample_rate = target_rate;
-        }
+
+        if (sample_rate_set)
+            sample_rate = ws_clamp_applied_rate(sample_rate);
+        else
+            sample_rate = WS_DEFAULT_RATE;
+
+        ws_requested_rate = sample_rate_set ? sample_rate : 0;
+        ws_achieved_rate = 0;
+        pwm_range = (PWM_FREQ * 2) / sample_rate;
 
         if (sample_count < 1)
         {
@@ -921,16 +1031,25 @@ int main(int argc, char *argv[])
             terminate(0);
         }
         printf("WebSocket server on port %d (subprotocol adc-stream)\n", websocket_port);
-        printf("Capture mode: %s | ring=%u | trailer=ADCT | status=ACK\n",
-               ws_force_dma ? "DMA (-D)" : "single-SPI (default)",
-               WS_RING_SLOTS);
+        if (hw_dma)
+            printf("Capture mode: hardware-DMA (-H demo) | ring=%u | trailer=ADCT | status=ACK\n",
+                   WS_RING_SLOTS);
+        else if (ws_force_dma)
+            printf("Capture mode: paced batch (-D) | ring=%u | trailer=ADCT | status=ACK\n",
+                   WS_RING_SLOTS);
+        else
+            printf("Capture mode: single-SPI (default) | ring=%u | trailer=ADCT | status=ACK\n",
+                   WS_RING_SLOTS);
+        printf("Hardware max sample rate: %u Hz (dual ADS7883 @ %u Hz SPI)\n",
+               HW_MAX_SAMPLE_RATE, SPI_FREQ);
 
         ws_set_streaming(1);
         ws_request_settings(sample_rate, sample_count,
                             continuous ? WS_CTRL_FLAG_CONTINUOUS : 0);
 
-        /* Single-sample SPI is default (proven on dual ADS7883); -D enables DMA. */
-        if (ws_force_dma)
+        if (hw_dma)
+            ws_single = 0;
+        else if (ws_force_dma)
             ws_single = 0;
         else
             ws_single = 1;
@@ -965,13 +1084,18 @@ int main(int argc, char *argv[])
             if (need_restart)
             {
                 if (next_rate > 0)
-                    sample_rate = next_rate;
+                    sample_rate = ws_clamp_applied_rate(next_rate);
                 if (next_count > 0)
                     sample_count = next_count;
-                continuous = (next_flags & WS_CTRL_FLAG_CONTINUOUS) ? 1 : 0;
-                if (mode_pending && !ws_force_single && !ws_force_dma)
+                if (next_flags & WS_CTRL_FLAG_CONTINUOUS)
+                    continuous = 1;
+                if (mode_pending && !ws_force_single && !ws_force_dma && !hw_dma)
                     ws_single = next_single;
-                pwm_range = (PWM_FREQ * 2) / sample_rate;
+                if (sample_rate > 0)
+                    pwm_range = (PWM_FREQ * 2) / sample_rate;
+                if (verbose)
+                    fprintf(stderr, "Applied settings: rate=%u count=%u (requested=%u)\n",
+                            sample_rate, sample_count, ws_requested_rate);
             }
 
             if (streaming)
@@ -980,7 +1104,7 @@ int main(int argc, char *argv[])
                 {
                     if (ws_active)
                         adc_stream_stop();
-                    if (!ws_single)
+                    if (hw_dma)
                     {
                         pwm_range = (PWM_FREQ * 2) / sample_rate;
                         adc_dma_init(&vc_mem, sample_count, 0);
@@ -988,14 +1112,21 @@ int main(int argc, char *argv[])
                     }
                     ws_active = 1;
                     usec_start = 0;
-                    printf("WS stream: N=%d R=%d mode=%s fps~%.1f\n",
-                           sample_count, sample_rate,
-                           ws_single ? "single" : "DMA",
-                           (sample_count > 0) ? (double)sample_rate / sample_count : 0.0);
+                    printf("WS stream: N=%d applied_R=%u requested_R=%u mode=%s batch_fps~%.1f\n",
+                           sample_count, sample_rate, ws_requested_rate,
+                           hw_dma ? "hardware-DMA" :
+                           ws_force_dma ? "paced-DMA" : "single",
+                           (sample_count > 0 && sample_rate > 0) ?
+                           (double)sample_rate / sample_count : 0.0);
                 }
                 if (ws_single)
                     adc_stream_ws_single(sample_count);
-                else if (!adc_stream_ws(&vc_mem, sample_count))
+                else if (hw_dma)
+                {
+                    if (!adc_stream_ws(&vc_mem, sample_count))
+                        usleep(10);
+                }
+                else if (!adc_stream_ws_dma(&vc_mem, sample_count))
                     usleep(10);
             }
             else
@@ -1095,21 +1226,42 @@ int main(int argc, char *argv[])
         if (create_fifo(fifo_name))
         {
             printf("Created FIFO '%s'\n", fifo_name);
-            printf("Streaming %u samples per block at %u S/s %s\n",
-                   sample_count, sample_rate, lockstep ? "(lockstep)" : "");
-            adc_dma_init(&vc_mem, sample_count, 0);
-            adc_stream_start();
-            while (1)
-                do_streaming(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+            printf("Streaming %u samples per block at %u S/s %s%s\n",
+                   sample_count, sample_rate, lockstep ? "(lockstep)" : "",
+                   hw_dma ? " [hardware-DMA -H demo]" : "");
+            if (hw_dma)
+            {
+                adc_dma_init(&vc_mem, sample_count, 0);
+                adc_stream_start();
+                while (1)
+                    do_streaming(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+            }
+            else
+            {
+                while (1)
+                {
+                    adc_dma_capture_paced(&vc_mem, sample_count);
+                    do_streaming(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+                }
+            }
         }
     }
     else
     {
-        printf("Reading %u samples at %u S/s\n", sample_count, sample_rate);
-        adc_dma_init(&vc_mem, sample_count, 1);
-        adc_stream_start();
-        adc_stream_wait();
-        adc_stream_stop();
+        if (hw_dma)
+        {
+            printf("Reading %u samples at %u S/s (hardware-DMA -H demo)\n",
+                   sample_count, sample_rate);
+            adc_dma_init(&vc_mem, sample_count, 1);
+            adc_stream_start();
+            adc_stream_wait();
+            adc_stream_stop();
+        }
+        else
+        {
+            printf("Reading %u samples at %u S/s\n", sample_count, sample_rate);
+            adc_dma_capture_paced(&vc_mem, sample_count);
+        }
         adc_stream_csv(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
         printf("%s", stream_buff);
     }
@@ -1276,18 +1428,103 @@ float test_pwm_frequency(MEM_MAP *mp)
 
 typedef struct {
     DMA_CB cbs[NUM_CBS];
-    uint32_t samp_size, pwm_val, adc_csd, txd[2];
+    uint32_t samp_size, pwm_val, adc_csd, tx_word;
     volatile uint32_t usecs[2], states[2], rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
 } ADC_DMA_DATA;
+
+static void spi_prepare_dma(void)
+{
+    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (1<<8) | 1;
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
+    *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;
+}
+
+// One SPI DMA transfer + CPU RX read (works for dual ADS7883; bulk RX DMA does not)
+static int adc_dma_read_sample(MEM_MAP *mp, uint32_t *raw_out)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+    int n;
+
+    dp->tx_word = DUAL_ADC_DMA_TX;
+    dp->cbs[6].ti = SPI_TX_TI_NINC;
+    dp->cbs[6].srce_ad = MEM(mp, &dp->tx_word);
+    dp->cbs[6].dest_ad = REG(spi_regs, SPI_FIFO);
+    dp->cbs[6].tfr_len = 4;
+    dp->cbs[6].stride = 0;
+    dp->cbs[6].next_cb = 0;
+    dp->cbs[6].debug = 0;
+
+    stop_dma(DMA_CHAN_C);
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);
+    *REG32(spi_regs, SPI_DLEN) = 4;
+    *REG32(spi_regs, SPI_CS) = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM;
+    dma_wait(DMA_CHAN_C);
+
+    for (n = 0; n < 2000; n++)
+    {
+        if (*REG32(spi_regs, SPI_CS) & SPI_RXD)
+        {
+            *raw_out = *REG32(spi_regs, SPI_FIFO);
+            return(1);
+        }
+        usleep(1);
+    }
+    return(0);
+}
+
+// Capture block at sample_rate using polled dual-SPI (reliable on ADS7883+NAND gates).
+// Hardware SPI-DMA (DMA_EN 32-bit FIFO) returns garbled data on this board; -T shows that.
+void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+    uint32_t i, t0;
+
+    spi_reset_polled();
+    t0 = *REG32(usec_regs, USEC_TIME);
+
+    for (i = 0; i < (uint32_t)nsamp; i++)
+    {
+        uint32_t t_start = *REG32(usec_regs, USEC_TIME);
+        uint16_t adc1, adc2;
+
+        adc_get_dual_sample(&adc1, &adc2);
+        dp->rxd1[i] = ((uint32_t)(adc1 << 2) << 16) | ((uint32_t)(adc2 << 2) & 0xFFFF);
+
+        if (sample_rate > 0)
+        {
+            uint32_t elapsed = *REG32(usec_regs, USEC_TIME) - t_start;
+            uint32_t target_us = 1000000u / (uint32_t)sample_rate;
+            if (elapsed < target_us)
+                usleep(target_us - elapsed);
+        }
+    }
+
+    dp->usecs[0] = t0;
+    dp->states[0] = 1;
+    dp->states[1] = 0;
+}
+
+// One dual-ADC sample via SPI DMA (no PWM pacing) — diagnostic for -T
+int test_adc_dma_single(MEM_MAP *mp, uint32_t *raw_out)
+{
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
+    spi_prepare_dma();
+    if (!adc_dma_read_sample(mp, raw_out))
+        return(0);
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
+    return(1);
+}
 
 // Initialise PWM-paced DMA for ADC sampling (dual ADS7883)
 void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
 {
     ADC_DMA_DATA *dp=mp->virt;
     ADC_DMA_DATA dma_data = {
-        .samp_size = 4,  // 4 bytes per sample (32 bits for dual ADC)
+        .samp_size = 4,  // 4 bytes = one 32-bit dual-ADC SPI transaction
         .pwm_val = pwm_range,
-        .txd = {DUAL_ADC_TX_PATTERN, DUAL_ADC_TX_PATTERN},  // MOSI: 0xFFFF0000
+        .tx_word = DUAL_ADC_DMA_TX,
         .adc_csd = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM,
         .usecs = {0, 0}, .states = {0, 0}, .rxd1 = {0}, .rxd2 = {0},
         .cbs = {
@@ -1298,22 +1535,26 @@ void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
             {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[1]),  4, 0, CBS(4), 0}, // 3
             {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd2), nsamp*4, 0, CBS(5), 0}, // 4
             {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[1]), 4, 0, CBS(0), 0}, // 5
-        // Tx output: 32-bit pattern for dual ADC (MOSI HIGH then LOW)
-            {SPI_TX_TI, MEM(mp, dp->txd),          REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
-        // PWM ADC trigger: wait for PWM, set sample length, trigger SPI
-            {PWM_TI,    MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
-            {PWM_TI,    MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
-            {PWM_TI,    MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
+        // Tx on channel C: one MOSI word per sample (32-bit FIFO = MSB byte first on wire)
+            {SPI_TX_TI_NINC, MEM(mp, &dp->tx_word), REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
+        // PWM on channel A: iosoft pacing — wait, DLEN, CS start
+            {PWM_TI, MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
+            {PWM_TI, MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
+            {PWM_TI, MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
         }
     };
     if (single)                                 // If single-shot, stop after first Rx block
         dma_data.cbs[2].next_cb = 0;
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
     memcpy(dp, &dma_data, sizeof(dma_data));    // Copy DMA data into uncached memory
     init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);   // Initialise PWM, with DMA
     *REG32(pwm_regs, PWM_DMAC) = PWM_DMAC_ENAB | PWM_ENAB;
-    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (8<<8) | 1;  // Set DMA priorities
-    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs
-    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA
+    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (1<<8) | 1;  // RX DREQ after 1 word
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs once
+    *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;         // DMA-friendly idle (TA clear)
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA (must be before PWM)
     start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);  // Start SPI Rx DMA
     start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);  // Start PWM DMA, for SPI trigger
 }
@@ -1364,6 +1605,9 @@ void adc_stream_wait(void)
 void adc_stream_stop(void)
 {
     stop_pwm();
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
 }
 
 // Fetch samples from ADC buffer and push as binary websocket batch
@@ -1371,6 +1615,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
     uint32_t n, usec;
+    static uint32_t hw_batch_t0;
 
     for (n=0; n<2; n++)
     {
@@ -1378,6 +1623,9 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
         {
             uint32_t block_start = samp_total;
             uint32_t t0_rel;
+            uint32_t now = *REG32(usec_regs, USEC_TIME);
+            uint32_t batch_us = hw_batch_t0 ? now - hw_batch_t0 : 0;
+
             samp_total += nsamp;
             memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*4);
             usec = dp->usecs[n];
@@ -1391,6 +1639,24 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             if (usec_start == 0)
                 usec_start = usec;
             t0_rel = usec - usec_start;
+
+            ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
+            hw_batch_t0 = now;
+            if (verbose)
+            {
+                if (ws_achieved_rate > 0 && sample_rate > 0)
+                {
+                    int32_t err_pct = (int32_t)ws_achieved_rate - (int32_t)sample_rate;
+                    if (err_pct < 0)
+                        err_pct = -err_pct;
+                    if ((uint32_t)err_pct * 100u > sample_rate * 2u)
+                        fprintf(stderr, "Note: achieved %u Hz differs from applied %u Hz (batch_us=%u)\n",
+                                ws_achieved_rate, sample_rate, batch_us);
+                }
+                fprintf(stderr, "Batch: count=%u applied=%u achieved=%u batch_us=%u\n",
+                        nsamp, sample_rate, ws_achieved_rate, batch_us);
+            }
+
             ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
             if (ws_print)
                 ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
@@ -1405,8 +1671,10 @@ int adc_stream_ws_single(int nsamp)
 {
     uint32_t i;
     uint32_t t0 = 0;
+    uint32_t batch_t0, batch_t1, batch_us;
     uint32_t block_start = samp_total;
 
+    batch_t0 = *REG32(usec_regs, USEC_TIME);
     for (i = 0; i < (uint32_t)nsamp; i++)
     {
         uint32_t t_start = *REG32(usec_regs, USEC_TIME);
@@ -1431,6 +1699,24 @@ int adc_stream_ws_single(int nsamp)
                 usleep(target_us - exec_us);
         }
     }
+    batch_t1 = *REG32(usec_regs, USEC_TIME);
+    batch_us = batch_t1 - batch_t0;
+
+    ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
+    if (verbose)
+    {
+        if (ws_achieved_rate > 0 && sample_rate > 0)
+        {
+            int32_t err_pct = (int32_t)ws_achieved_rate - (int32_t)sample_rate;
+            if (err_pct < 0)
+                err_pct = -err_pct;
+            if ((uint32_t)err_pct * 100u > sample_rate * 2u)
+                fprintf(stderr, "Note: achieved %u Hz differs from applied %u Hz (batch_us=%u)\n",
+                        ws_achieved_rate, sample_rate, batch_us);
+        }
+        fprintf(stderr, "Batch: count=%u applied=%u achieved=%u batch_us=%u\n",
+                nsamp, sample_rate, ws_achieved_rate, batch_us);
+    }
 
     if (usec_start == 0)
         usec_start = t0;
@@ -1444,6 +1730,50 @@ int adc_stream_ws_single(int nsamp)
             ws_print_batch(rx_buff, ws_exec_times, nsamp, t0_rel, sample_rate, block_start);
     }
 
+    return 1;
+}
+
+// Fetch samples via per-sample SPI DMA and push as websocket batch
+int adc_stream_ws_dma(MEM_MAP *mp, int nsamp)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+    uint32_t block_start = samp_total;
+    uint32_t t0_rel;
+    uint32_t usec;
+    uint32_t batch_t0, batch_t1, batch_us;
+
+    batch_t0 = *REG32(usec_regs, USEC_TIME);
+    adc_dma_capture_paced(mp, nsamp);
+    batch_t1 = *REG32(usec_regs, USEC_TIME);
+    batch_us = batch_t1 - batch_t0;
+
+    samp_total += nsamp;
+    memcpy(rx_buff, (void *)dp->rxd1, nsamp * 4);
+    usec = dp->usecs[0];
+    dp->states[0] = 0;
+
+    ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
+    if (verbose)
+    {
+        if (ws_achieved_rate > 0 && sample_rate > 0)
+        {
+            int32_t err_pct = (int32_t)ws_achieved_rate - (int32_t)sample_rate;
+            if (err_pct < 0)
+                err_pct = -err_pct;
+            if ((uint32_t)err_pct * 100u > sample_rate * 2u)
+                fprintf(stderr, "Note: achieved %u Hz differs from applied %u Hz (batch_us=%u)\n",
+                        ws_achieved_rate, sample_rate, batch_us);
+        }
+        fprintf(stderr, "Batch: count=%u applied=%u achieved=%u batch_us=%u\n",
+                nsamp, sample_rate, ws_achieved_rate, batch_us);
+    }
+
+    if (usec_start == 0)
+        usec_start = usec;
+    t0_rel = usec - usec_start;
+    ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
+    if (ws_print)
+        ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
     return 1;
 }
 
@@ -1651,6 +1981,15 @@ void spi_disable(void)
 {
     *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
     *REG32(spi_regs, SPI_CS) = 0;
+}
+
+// Leave SPI DMA mode so polled byte transfers work again
+void spi_reset_polled(void)
+{
+    stop_dma(DMA_CHAN_A);
+    stop_dma(DMA_CHAN_B);
+    stop_dma(DMA_CHAN_C);
+    spi_disable();
 }
 
 // Display SPI registers
