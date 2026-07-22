@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ADC Stream Metrics Client (ADCS + METRICS)</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f4f4f4; }
+        .panel { background: #fff; padding: 16px; border-radius: 8px; max-width: 900px; margin: auto; }
+        button { padding: 8px 16px; margin: 4px; }
+        #log { font-family: monospace; font-size: 12px; white-space: pre-wrap; max-height: 320px; overflow: auto; background: #111; color: #0f0; padding: 8px; }
+        .ok { color: green; } .err { color: red; }
+    </style>
+</head>
+<body>
+<div class="panel">
+    <h1>ADC Stream Metrics Client</h1>
+    <p>Binary ADCS/ADCC v1 + <code>WS_CTRL_METRICS</code> (opcode 6) for decode/render timing.</p>
+    <label>Server: <input id="url" size="40" value="ws://192.168.1.100:8080"></label>
+    <button onclick="connect()">Connect</button>
+    <button onclick="disconnect()">Disconnect</button>
+    <button onclick="sendSet()">Send SET 20kHz / 2000</button>
+    <p>Status: <span id="status" class="err">Disconnected</span></p>
+    <p>Last frame: seq=<span id="seq">-</span> decode=<span id="dec">-</span>μs render=<span id="ren">-</span>μs</p>
+    <div id="log"></div>
+</div>
+<script>
+const ADCC_MAGIC = 0x41444343;
+const ADCS_MAGIC = 0x41444353;
+const ADCT_MAGIC = 0x41444354;
+const WS_CTRL_METRICS = 6;
+const WS_CTRL_SET = 3;
+const WS_CTRL_VERSION = 1;
+
+let ws = null;
+
+function log(msg) {
+    const el = document.getElementById('log');
+    el.textContent = new Date().toISOString() + ' ' + msg + '\n' + el.textContent;
+}
+
+function connect() {
+    const url = document.getElementById('url').value;
+    ws = new WebSocket(url, 'adc-stream');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+        document.getElementById('status').textContent = 'Connected';
+        document.getElementById('status').className = 'ok';
+        log('Connected');
+    };
+
+    ws.onclose = () => {
+        document.getElementById('status').textContent = 'Disconnected';
+        document.getElementById('status').className = 'err';
+        log('Disconnected');
+    };
+
+    ws.onerror = (e) => log('Error: ' + e);
+
+    ws.onmessage = (ev) => {
+        const t0 = performance.now();
+        const buf = new Uint8Array(ev.data);
+        if (buf.length < 16) return;
+
+        const magic = (buf[0]<<24)|(buf[1]<<16)|(buf[2]<<8)|buf[3];
+        if (magic === ADCC_MAGIC) {
+            log('STATUS/ADCC frame ' + buf.length + ' B');
+            return;
+        }
+        if (magic !== ADCS_MAGIC) return;
+
+        const count = (buf[8]<<24)|(buf[9]<<16)|(buf[10]<<8)|buf[11];
+        const hdrLen = 16;
+        const sampBytes = count * 4;
+        const t1 = performance.now();
+
+        /* Decode: parse samples + trailer */
+        let seq = 0;
+        const trailerOff = hdrLen + sampBytes;
+        if (buf.length >= trailerOff + 32) {
+            const tm = (buf[trailerOff]<<24)|(buf[trailerOff+1]<<16)|(buf[trailerOff+2]<<8)|buf[trailerOff+3];
+            if (tm === ADCT_MAGIC)
+                seq = (buf[trailerOff+4]<<24)|(buf[trailerOff+5]<<16)|(buf[trailerOff+6]<<8)|buf[trailerOff+7];
+        }
+
+        /* Minimal unpack loop (thesis benchmark) */
+        let vsum = 0;
+        for (let i = 0; i < count; i++) {
+            const off = hdrLen + i * 4;
+            const w = (buf[off]<<24)|(buf[off+1]<<16)|(buf[off+2]<<8)|buf[off+3];
+            const a1 = (w >>> 18) & 0xFFF;
+            const a2 = (w & 0xFFFF) >>> 2;
+            vsum += a1 * 5.0 / 4096 + a2 * 5.0 / 4096;
+        }
+        const t2 = performance.now();
+
+        /* Render stub: DOM update */
+        document.getElementById('seq').textContent = seq;
+        document.getElementById('dec').textContent = Math.round((t1 - t0) * 1000);
+        document.getElementById('ren').textContent = Math.round((t2 - t1) * 1000);
+        const t3 = performance.now();
+
+        sendMetrics(seq,
+            Math.round((t1 - t0) * 1000),
+            Math.round((t2 - t1) * 1000));
+
+        if (seq % 10 === 0)
+            log('ADCS seq=' + seq + ' decode=' + Math.round((t1-t0)*1000) + 'us render=' + Math.round((t2-t1)*1000) + 'us');
+    };
+}
+
+function disconnect() {
+    if (ws) ws.close();
+}
+
+function sendCtrl(opcode, rate, count, flags) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const b = new ArrayBuffer(20);
+    const v = new DataView(b);
+    v.setUint32(0, ADCC_MAGIC, false);
+    v.setUint16(4, WS_CTRL_VERSION, false);
+    v.setUint16(6, opcode, false);
+    v.setUint32(8, rate, false);
+    v.setUint32(12, count, false);
+    v.setUint32(16, flags, false);
+    ws.send(b);
+}
+
+function sendSet() {
+    sendCtrl(WS_CTRL_SET, 20000, 2000, 0);
+    log('Sent SET rate=20000 count=2000');
+}
+
+function sendMetrics(seq, decodeUs, renderUs) {
+    /* WS_CTRL_METRICS: rate=decode_us, count=render_us, flags=seq */
+    sendCtrl(WS_CTRL_METRICS, decodeUs, renderUs, seq >>> 0);
+}
+</script>
+</body>
+</html>
