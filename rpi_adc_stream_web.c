@@ -15,13 +15,15 @@
 //   -P / -W -P       : PWM hardware-paced timer + polled SPI (Tier 1 hybrid)
 //   -H / -W -H       : hardware DMA demo (iosoft PWM+SPI DMA; timing OK, data invalid)
 // Data gathering CSV (-M mode, -E file optional):
-//   -M 1  per-sample timing (DG1) + hardware DMA buffer events (DG1H on -H)
+//   -M 1  per-sample timing (DG1) + -H buffer rows (DG1H)
 //   -M 2  per-batch acquire+process summary (capture vs N samples)
 //   -M 3  mode 2 + WebSocket publish/send/drops/RTT integration metrics
+//   -M 4  PWM hybrid (-P only): DMA-A pace ping-pong + polled SPI per-sample (DG4)
 //   Equations reference (LaTeX for PPT): docs/dg_gather_equations.md
-//   -P     PWM hardware-paced timer + polled SPI (Tier 1 hybrid; valid ADS7883 data)
+//   -K <Hz>  SPI clock for dual ADS7883 (default 1 MHz, clamped 10 kHz .. 3 MHz)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -P -M 3 -E pwm_hybrid.csv
+// sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -P -M 4 -E dg4_pwm_dma.csv
 // sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -M 1 -E dg1_single.csv
 // sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -P -M 1 -E dg1_pwm.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 3 -E ws_integration.csv
@@ -53,7 +55,7 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.44"
+#define VERSION "0.51"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define MAX_SAMPLE_RATE 200000  // Protocol / UI upper bound (client may request up to this)
@@ -117,12 +119,20 @@
 #define SPI_TX_TI       (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC)
 #define SPI_TX_TI_NINC  (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP)
 
-// SPI clock frequency
-#define MIN_SPI_FREQ    10000
-#define MAX_SPI_FREQ    1000000  // 1 MHz
-#define SPI_FREQ        1000000  // 1 MHz
-/* dual ADS7883: 32 SPI clocks per dual sample @ SPI_FREQ */
-#define HW_MAX_SAMPLE_RATE (SPI_FREQ / 32)
+// SPI clock frequency (runtime via -K; init_spi sets spi_freq_actual)
+#define SPI_CLKS_PER_DUAL_SAMPLE  32u   /* 4 bytes = 32 SCLK edges per dual sample */
+#define MIN_SPI_FREQ_HZ           10000u
+#define DEFAULT_SPI_FREQ_HZ       1000000u
+/*
+ * -K upper cap (Hz). ADS7883 max throughput is 3 MSPS at high SCLK (32–48 MHz per
+ * datasheet); 3 MHz here is a conservative SPI-bus limit for this NAND-gated dual
+ * setup — not the chip's maximum SCLK.
+ */
+#define ADS7883_SPI_MAX_HZ        3000000u
+
+static uint32_t spi_freq_hz = DEFAULT_SPI_FREQ_HZ;     /* requested (-K) */
+static uint32_t spi_freq_actual = DEFAULT_SPI_FREQ_HZ; /* measured after init_spi */
+static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAMPLE;
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -302,11 +312,12 @@ static int ws_next_pwm_hybrid;
 static uint32_t ws_requested_rate;   /* last SET request (may exceed HW max) */
 static uint32_t ws_achieved_rate;     /* measured from last completed batch */
 
-/* Thesis data-gathering CSV (-M 1|2|3, optional -E path) */
-static int gather_mode;               /* 0=off, 1=per-sample, 2=per-batch, 3=WS integration */
+/* Thesis data-gathering CSV (-M 1|2|3|4, optional -E path) */
+static int gather_mode;               /* 0=off, 1=DG1, 2=DG2, 3=DG3, 4=DG4 (-P) */
 static char *gather_csv_path;
 static FILE *gather_csv_fp;
-static int gather_csv_header_done[4]; /* index by gather_mode */
+static int gather_csv_header_done[5]; /* index by gather_mode (1..4) */
+static int gather_dg1h_header_done;
 static uint32_t dg_batch_seq;
 static volatile uint32_t dg_ws_send_us;
 static volatile uint32_t dg_ws_send_bytes;
@@ -330,6 +341,23 @@ static uint64_t dg_paced_pack_sum;
 static uint64_t dg_paced_sleep_sum;
 static uint32_t dg_paced_spi_min;
 static uint32_t dg_paced_spi_max;
+
+/* Deferred -M 1 rows: timestamp each iteration before wait/SPI (CSV emitted after capture). */
+static uint32_t dg1_iter_us[MAX_SAMPS];
+static uint32_t dg1_spi_us[MAX_SAMPS];
+static uint32_t dg1_pack_us[MAX_SAMPS];
+static uint32_t dg1_pace_us[MAX_SAMPS];
+static uint16_t dg1_adc1[MAX_SAMPS];
+static uint16_t dg1_adc2[MAX_SAMPS];
+
+/* Deferred -M 4 rows (-P PWM hybrid: DMA-A pace ping-pong + polled SPI). */
+static uint32_t dg4_iter_us[MAX_SAMPS];
+static uint32_t dg4_spi_us[MAX_SAMPS];
+static uint32_t dg4_pack_us[MAX_SAMPS];
+static uint32_t dg4_pace_us[MAX_SAMPS];
+static uint32_t dg4_pace_flag[MAX_SAMPS];
+static uint16_t dg4_adc1[MAX_SAMPS];
+static uint16_t dg4_adc2[MAX_SAMPS];
 
 /* -M 1 capture_mode tags (DG1 per-sample / DG1H per-buffer) */
 #define DG_CAP_SINGLE       0u
@@ -441,21 +469,47 @@ static void dg_theory_sample(uint32_t *theory_spi_us, uint32_t *theory_period_us
                              uint32_t *theory_pace_us)
 {
     uint32_t period = (sample_rate > 0) ? (1000000u / sample_rate) : 0;
+    uint32_t spi_us = (spi_freq_actual > 0) ?
+        (uint32_t)((uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000ull / spi_freq_actual) : 0;
 
-    *theory_spi_us = 32u; /* N_clk / f_SPI = 32 us at 1 MHz */
+    *theory_spi_us = spi_us;
     *theory_period_us = period;
-    *theory_pace_us = (period > 32u) ? (period - 32u) : 0u;
+    *theory_pace_us = (period > spi_us) ? (period - spi_us) : 0u;
 }
 
 static void dg_theory_buffer(uint32_t nsamp, uint32_t *theory_capture_us,
                              uint32_t *theory_spi_sum_us, uint32_t *theory_pwm_period_us,
                              uint32_t *theory_fill_us)
 {
+    uint32_t theory_spi_one = (spi_freq_actual > 0) ?
+        (uint32_t)((uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000ull / spi_freq_actual) : 0;
+
     *theory_capture_us = (sample_rate > 0 && nsamp > 0) ?
         (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate) : 0;
-    *theory_spi_sum_us = nsamp * 32u;
+    *theory_spi_sum_us = nsamp * theory_spi_one;
     *theory_pwm_period_us = (sample_rate > 0) ? (1000000u / sample_rate) : 0;
     *theory_fill_us = *theory_spi_sum_us;
+}
+
+static uint32_t clamp_spi_freq_hz(uint32_t hz)
+{
+    if (hz < MIN_SPI_FREQ_HZ)
+        return(MIN_SPI_FREQ_HZ);
+    if (hz > ADS7883_SPI_MAX_HZ)
+        return(ADS7883_SPI_MAX_HZ);
+    return(hz);
+}
+
+static uint32_t dg_err_pct(uint32_t actual, uint32_t theory)
+{
+    int32_t diff;
+
+    if (theory == 0)
+        return(0);
+    diff = (int32_t)actual - (int32_t)theory;
+    if (diff < 0)
+        diff = -diff;
+    return((uint32_t)((uint64_t)diff * 100ull / theory));
 }
 
 static void dg_time_unpack_volt_sample(uint32_t raw32, uint16_t *adc1, uint16_t *adc2,
@@ -508,23 +562,37 @@ static void dg_mode1_write_headers(FILE *fp)
 {
     if (gather_csv_header_done[1])
         return;
-    fprintf(fp, "# DG1 capture_mode: 0=single 1=paced 2=pwm_hybrid\n");
+    fprintf(fp, "# DG1 per-sample rows (-W/-D/-P). capture_mode: 0=single 1=paced 2=pwm_hybrid\n");
+    fprintf(fp, "# actual_period_us uses wall time between iteration starts (CSV deferred after capture).\n");
     fprintf(fp,
             "record_type,batch_seq,capture_mode,sample_idx,"
-            "spi_us,pack_us,pace_us,sleep_us,period_us,"
-            "dma_a_us,dma_b_us,dma_c_us,proc_us,unpack_us,volt_us,"
-            "adc1_raw,adc2_raw,adc1_v_x1000,adc2_v_x1000,"
-            "applied_rate_hz,theory_spi_us,theory_period_us,theory_pace_us,theory_proc_us\n");
+            "requested_rate_hz,applied_rate_hz,"
+            "actual_rate_from_period_hz,theory_rate_hz,rate_err_pct,"
+            "actual_spi_us,theory_spi_us,spi_err_pct,"
+            "actual_pack_us,theory_pack_us,"
+            "actual_pace_us,theory_pace_us,pace_err_pct,"
+            "actual_period_us,theory_period_us,period_err_pct,"
+            "actual_proc_us,theory_proc_us,"
+            "dma_a_us,dma_b_us,dma_c_us,unpack_us,volt_us,"
+            "adc1_raw,adc2_raw,adc1_v_x1000,adc2_v_x1000\n");
+    gather_csv_header_done[1] = 1;
+}
+
+static void dg_mode1h_write_headers(FILE *fp)
+{
+    if (gather_dg1h_header_done)
+        return;
     fprintf(fp, "# DG1H hardware DMA (-H) buffer ping-pong; dma_a=handoff dma_b/c=fill\n");
     fprintf(fp,
             "record_type,batch_seq,capture_mode,buffer_idx,buf_event_seq,"
-            "usec_start,ready_us,fill_us,handoff_us,pingpong_us,dma_batch_us,"
-            "dma_a_us,dma_b_us,dma_c_us,proc_us,unpack_us,volt_us,"
-            "sample_count,applied_rate_hz,achieved_rate_hz,"
-            "theory_capture_us,theory_spi_sum_us,theory_pwm_period_us,theory_fill_us,"
-            "fill_err_pct,overrun_flag,"
+            "sample_count,requested_rate_hz,applied_rate_hz,actual_achieved_rate_hz,"
+            "actual_fill_us,theory_fill_us,fill_err_pct,"
+            "actual_handoff_us,theory_pwm_period_us,"
+            "actual_dma_batch_us,theory_spi_sum_us,dma_batch_err_pct,"
+            "actual_capture_us,theory_capture_us,capture_err_pct,"
+            "dma_a_us,dma_b_us,dma_c_us,proc_us,unpack_us,volt_us,overrun_flag,"
             "adc1_raw_0,adc2_raw_0,adc1_v_x1000_0,adc2_v_x1000_0\n");
-    gather_csv_header_done[1] = 1;
+    gather_dg1h_header_done = 1;
 }
 /*
  * DG1: per-sample row for polled / -D / -P paths.
@@ -532,11 +600,15 @@ static void dg_mode1_write_headers(FILE *fp)
  */
 static void dg_emit_mode1_sample(uint32_t batch_seq, uint32_t capture_mode,
                                  uint32_t sample_idx, uint32_t spi_us, uint32_t pack_us,
-                                 uint32_t pace_us, uint32_t raw32)
+                                 uint32_t pace_us, uint32_t period_wall_us, uint32_t raw32)
 {
     FILE *fp;
-    uint32_t period_us = spi_us + pack_us + pace_us;
+    uint32_t period_us = (period_wall_us > 0) ? period_wall_us : (spi_us + pack_us + pace_us);
+    uint32_t actual_pace_us = pace_us;
     uint32_t theory_spi, theory_period, theory_pace, theory_proc = 0;
+    uint32_t theory_pack = 0, theory_rate = sample_rate;
+    uint32_t actual_rate = (period_us > 0) ? (1000000u / period_us) : 0;
+    uint32_t rate_err_pct, spi_err_pct, pace_err_pct, period_err_pct;
     uint32_t dma_a_us = 0, dma_b_us = 0, dma_c_us = 0, proc_us = pack_us;
     uint32_t unpack_us = 0, volt_us = 0, v1_x1000 = 0, v2_x1000 = 0;
     uint16_t adc1, adc2;
@@ -544,23 +616,36 @@ static void dg_emit_mode1_sample(uint32_t batch_seq, uint32_t capture_mode,
     if (gather_mode != 1)
         return;
 
+    if (period_wall_us > 0 && period_wall_us > spi_us + pack_us)
+        actual_pace_us = period_wall_us - spi_us - pack_us;
+
     if (capture_mode == DG_CAP_PWM_HYBRID)
-        dma_a_us = pace_us;
+        dma_a_us = actual_pace_us;
 
     dg_theory_sample(&theory_spi, &theory_period, &theory_pace);
     dg_time_unpack_volt_sample(raw32, &adc1, &adc2, &unpack_us, &volt_us,
                                &v1_x1000, &v2_x1000);
 
+    rate_err_pct = dg_err_pct(actual_rate, theory_rate);
+    spi_err_pct = dg_err_pct(spi_us, theory_spi);
+    pace_err_pct = dg_err_pct(actual_pace_us, theory_pace);
+    period_err_pct = dg_err_pct(period_us, theory_period);
+
     dg_open_log();
     fp = dg_output();
     dg_mode1_write_headers(fp);
     fprintf(fp,
-            "DG1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "DG1,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             batch_seq, capture_mode, sample_idx,
-            spi_us, pack_us, pace_us, pace_us, period_us,
-            dma_a_us, dma_b_us, dma_c_us, proc_us, unpack_us, volt_us,
-            adc1, adc2, v1_x1000, v2_x1000,
-            sample_rate, theory_spi, theory_period, theory_pace, theory_proc);
+            ws_requested_rate, sample_rate,
+            actual_rate, theory_rate, rate_err_pct,
+            spi_us, theory_spi, spi_err_pct,
+            pack_us, theory_pack,
+            actual_pace_us, theory_pace, pace_err_pct,
+            period_us, theory_period, period_err_pct,
+            proc_us, theory_proc,
+            dma_a_us, dma_b_us, dma_c_us, unpack_us, volt_us,
+            adc1, adc2, v1_x1000, v2_x1000);
     fflush(fp);
 }
 
@@ -576,11 +661,11 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
                                     int overrun_flag, const uint32_t *samples)
 {
     FILE *fp;
-    uint32_t fill_us, handoff_us = 0, pingpong_us = 0;
+    uint32_t fill_us, handoff_us = 0;
     uint32_t dma_a_us, dma_b_us, dma_c_us;
     uint32_t unpack_us = 0, volt_us = 0;
     uint32_t theory_capture, theory_spi_sum, theory_pwm_period, theory_fill;
-    uint32_t fill_err_pct = 0;
+    uint32_t fill_err_pct = 0, dma_batch_err_pct = 0, capture_err_pct = 0;
     uint16_t adc1_0, adc2_0;
     uint32_t v1_x1000, v2_x1000;
 
@@ -590,8 +675,6 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
     fill_us = (ready_us >= usec_start) ? (ready_us - usec_start) : 0;
     if (dg_hw_last_usec_start != 0 && usec_start >= dg_hw_last_usec_start)
         handoff_us = usec_start - dg_hw_last_usec_start;
-    if (dg_hw_last_ready_us != 0 && ready_us >= dg_hw_last_ready_us)
-        pingpong_us = ready_us - dg_hw_last_ready_us;
 
     dma_a_us = handoff_us;
     dma_b_us = fill_us;
@@ -599,13 +682,9 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
 
     dg_theory_buffer(nsamp, &theory_capture, &theory_spi_sum, &theory_pwm_period,
                      &theory_fill);
-    if (theory_fill > 0)
-    {
-        int32_t diff = (int32_t)fill_us - (int32_t)theory_fill;
-        if (diff < 0)
-            diff = -diff;
-        fill_err_pct = (uint32_t)((uint64_t)diff * 100ull / theory_fill);
-    }
+    fill_err_pct = dg_err_pct(fill_us, theory_fill);
+    dma_batch_err_pct = dg_err_pct(dma_batch_us, theory_spi_sum);
+    capture_err_pct = dg_err_pct(dma_batch_us, theory_capture);
 
     dg_time_unpack_volt_batch(samples, nsamp, &unpack_us, &volt_us);
     adc1_0 = ADC1_RAW_VAL(samples[0]);
@@ -619,33 +698,188 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
 
     dg_open_log();
     fp = dg_output();
-    dg_mode1_write_headers(fp);
+    dg_mode1h_write_headers(fp);
     fprintf(fp,
-            "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
-            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             batch_seq, DG_CAP_HW_DMA, buffer_idx, dg_hw_buf_event_seq,
-            usec_start, ready_us, fill_us, handoff_us, pingpong_us, dma_batch_us,
+            nsamp, ws_requested_rate, sample_rate, achieved_rate,
+            fill_us, theory_fill, fill_err_pct,
+            handoff_us, theory_pwm_period,
+            dma_batch_us, theory_spi_sum, dma_batch_err_pct,
+            dma_batch_us, theory_capture, capture_err_pct,
             dma_a_us, dma_b_us, dma_c_us, proc_us, unpack_us, volt_us,
-            nsamp, sample_rate, achieved_rate,
-            theory_capture, theory_spi_sum, theory_pwm_period, theory_fill,
-            fill_err_pct, overrun_flag,
-            adc1_0, adc2_0, v1_x1000, v2_x1000);
+            (uint32_t)overrun_flag,
+            (uint32_t)adc1_0, (uint32_t)adc2_0, v1_x1000, v2_x1000);
     fflush(fp);
 }
 
-static void dg_emit_mode1(uint32_t batch_seq, uint32_t sample_idx,
-                          uint32_t spi_us, uint32_t pack_us, uint32_t sleep_us,
-                          uint16_t adc1, uint16_t adc2)
+static void dg_mode1_iter_mark(uint32_t idx)
 {
-    uint32_t raw32 = ((uint32_t)(adc1 << 2) << 16) | ((uint32_t)(adc2 << 2) & 0xFFFF);
-    uint32_t cap = DG_CAP_PACED;
+    if (gather_mode == 1)
+        dg1_iter_us[idx] = dg_usec_now();
+}
 
-    if (ws_pwm_hybrid || hw_pwm_hybrid)
-        cap = DG_CAP_PWM_HYBRID;
-    else if (ws_single && !ws_force_dma)
-        cap = DG_CAP_SINGLE;
+static void dg_mode1_store(uint32_t idx, uint32_t spi_us, uint32_t pack_us,
+                           uint32_t pace_us, uint16_t adc1, uint16_t adc2)
+{
+    dg1_spi_us[idx] = spi_us;
+    dg1_pack_us[idx] = pack_us;
+    dg1_pace_us[idx] = pace_us;
+    dg1_adc1[idx] = adc1;
+    dg1_adc2[idx] = adc2;
+}
 
-    dg_emit_mode1_sample(batch_seq, cap, sample_idx, spi_us, pack_us, sleep_us, raw32);
+static void dg_emit_mode1_flush(uint32_t batch_seq, uint32_t capture_mode, uint32_t nsamp)
+{
+    uint32_t i;
+
+    if (gather_mode != 1 || nsamp == 0)
+        return;
+
+    for (i = 0; i < nsamp; i++)
+    {
+        uint32_t period_wall = (i > 0) ? (dg1_iter_us[i] - dg1_iter_us[i - 1]) : 0;
+        uint32_t raw32 = ((uint32_t)(dg1_adc1[i] << 2) << 16) |
+                         ((uint32_t)(dg1_adc2[i] << 2) & 0xFFFF);
+
+        dg_emit_mode1_sample(batch_seq, capture_mode, i, dg1_spi_us[i], dg1_pack_us[i],
+                             dg1_pace_us[i], period_wall, raw32);
+    }
+
+    dg_batch_seq = batch_seq;
+}
+
+static void dg_mode4_write_headers(FILE *fp)
+{
+    if (gather_csv_header_done[4])
+        return;
+    fprintf(fp, "# DG4 PWM hybrid (-P): DMA channel A pace ping-pong + polled SPI per sample\n");
+    fprintf(fp, "# DMA A: 4-CB loop (PWM FIF1 -> pace_flag mem-write -> PWM -> mem-write)\n");
+    fprintf(fp, "# DMA B/C unused; samples packed into rxd1[i] after polled adc_get_dual_sample()\n");
+    fprintf(fp, "# Equations: docs/dg_gather_equations.md section 5 (DG4)\n");
+    fprintf(fp,
+            "record_type,batch_seq,sample_idx,"
+            "requested_rate_hz,applied_rate_hz,"
+            "actual_rate_from_period_hz,theory_rate_hz,rate_err_pct,"
+            "actual_spi_us,theory_spi_us,spi_err_pct,"
+            "actual_pack_us,theory_pack_us,"
+            "actual_pace_us,theory_pace_us,pace_err_pct,"
+            "actual_period_us,theory_period_us,period_err_pct,"
+            "actual_dma_a_us,theory_dma_a_us,dma_a_err_pct,"
+            "actual_dma_b_us,theory_dma_b_us,dma_b_err_pct,"
+            "actual_dma_c_us,theory_dma_c_us,dma_c_err_pct,"
+            "actual_pingpong_us,theory_pingpong_us,pingpong_err_pct,"
+            "pace_flag,unpack_us,volt_us,"
+            "adc1_raw,adc2_raw,adc1_v_x1000,adc2_v_x1000\n");
+    gather_csv_header_done[4] = 1;
+}
+
+/*
+ * DG4: per-sample row for -P PWM hybrid (DMA-A hardware pace + polled SPI).
+ * dma_a_us = CPU wait for pace_flag toggle (DMA A mem-write from CB ping-pong).
+ * pingpong_us = wall time between iteration starts (full sample period).
+ * dma_b_us / dma_c_us = 0 (SPI is polled, not SPI-DMA on -P).
+ */
+static void dg_emit_mode4_sample(uint32_t batch_seq, uint32_t sample_idx,
+                                 uint32_t spi_us, uint32_t pack_us, uint32_t pace_us,
+                                 uint32_t pace_flag, uint32_t period_wall_us,
+                                 uint32_t raw32)
+{
+    FILE *fp;
+    uint32_t period_us = (period_wall_us > 0) ? period_wall_us : (spi_us + pack_us + pace_us);
+    uint32_t actual_pace_us = pace_us;
+    uint32_t pingpong_us = period_wall_us;
+    uint32_t theory_spi, theory_period, theory_pace, theory_rate = sample_rate;
+    uint32_t theory_pack = 0, theory_dma_b = 0, theory_dma_c = 0;
+    uint32_t actual_rate = (period_us > 0) ? (1000000u / period_us) : 0;
+    uint32_t rate_err_pct, spi_err_pct, pace_err_pct, period_err_pct;
+    uint32_t dma_a_err_pct, dma_b_err_pct, dma_c_err_pct, pingpong_err_pct;
+    uint32_t dma_a_us, dma_b_us = 0, dma_c_us = 0;
+    uint32_t theory_dma_a, theory_pingpong;
+    uint32_t unpack_us = 0, volt_us = 0, v1_x1000 = 0, v2_x1000 = 0;
+    uint16_t adc1, adc2;
+
+    if (gather_mode != 4)
+        return;
+
+    if (period_wall_us > 0 && period_wall_us > spi_us + pack_us)
+        actual_pace_us = period_wall_us - spi_us - pack_us;
+
+    dma_a_us = actual_pace_us;
+
+    dg_theory_sample(&theory_spi, &theory_period, &theory_pace);
+    theory_dma_a = theory_pace;
+    theory_pingpong = theory_period;
+
+    rate_err_pct = dg_err_pct(actual_rate, theory_rate);
+    spi_err_pct = dg_err_pct(spi_us, theory_spi);
+    pace_err_pct = dg_err_pct(actual_pace_us, theory_pace);
+    period_err_pct = dg_err_pct(period_us, theory_period);
+    dma_a_err_pct = dg_err_pct(dma_a_us, theory_dma_a);
+    dma_b_err_pct = dg_err_pct(dma_b_us, theory_dma_b);
+    dma_c_err_pct = dg_err_pct(dma_c_us, theory_dma_c);
+    pingpong_err_pct = dg_err_pct(pingpong_us, theory_pingpong);
+
+    dg_time_unpack_volt_sample(raw32, &adc1, &adc2, &unpack_us, &volt_us,
+                               &v1_x1000, &v2_x1000);
+
+    dg_open_log();
+    fp = dg_output();
+    dg_mode4_write_headers(fp);
+    fprintf(fp,
+            "DG4,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            batch_seq, sample_idx,
+            ws_requested_rate, sample_rate,
+            actual_rate, theory_rate, rate_err_pct,
+            spi_us, theory_spi, spi_err_pct,
+            pack_us, theory_pack,
+            actual_pace_us, theory_pace, pace_err_pct,
+            period_us, theory_period, period_err_pct,
+            dma_a_us, theory_dma_a, dma_a_err_pct,
+            dma_b_us, theory_dma_b, dma_b_err_pct,
+            dma_c_us, theory_dma_c, dma_c_err_pct,
+            pingpong_us, theory_pingpong, pingpong_err_pct,
+            pace_flag, unpack_us, volt_us,
+            adc1, adc2, v1_x1000, v2_x1000);
+    fflush(fp);
+}
+
+static void dg_mode4_iter_mark(uint32_t idx)
+{
+    if (gather_mode == 4)
+        dg4_iter_us[idx] = dg_usec_now();
+}
+
+static void dg_mode4_store(uint32_t idx, uint32_t spi_us, uint32_t pack_us,
+                           uint32_t pace_us, uint32_t pace_flag,
+                           uint16_t adc1, uint16_t adc2)
+{
+    dg4_spi_us[idx] = spi_us;
+    dg4_pack_us[idx] = pack_us;
+    dg4_pace_us[idx] = pace_us;
+    dg4_pace_flag[idx] = pace_flag;
+    dg4_adc1[idx] = adc1;
+    dg4_adc2[idx] = adc2;
+}
+
+static void dg_emit_mode4_flush(uint32_t batch_seq, uint32_t nsamp)
+{
+    uint32_t i;
+
+    if (gather_mode != 4 || nsamp == 0)
+        return;
+
+    for (i = 0; i < nsamp; i++)
+    {
+        uint32_t period_wall = (i > 0) ? (dg4_iter_us[i] - dg4_iter_us[i - 1]) : 0;
+        uint32_t raw32 = ((uint32_t)(dg4_adc1[i] << 2) << 16) |
+                         ((uint32_t)(dg4_adc2[i] << 2) & 0xFFFF);
+
+        dg_emit_mode4_sample(batch_seq, i, dg4_spi_us[i], dg4_pack_us[i],
+                             dg4_pace_us[i], dg4_pace_flag[i], period_wall, raw32);
+    }
+
+    dg_batch_seq = batch_seq;
 }
 
 static void dg_mode3_write_headers(FILE *fp)
@@ -683,7 +917,9 @@ static void dg_emit_mode2_or_3(uint32_t nsamp, uint32_t capture_us,
     FILE *fp;
     uint32_t theory_capture = (sample_rate > 0 && nsamp > 0) ?
         (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate) : 0;
-    uint32_t theory_spi_sum = nsamp * 32u;
+    uint32_t theory_spi_one = (spi_freq_actual > 0) ?
+        (uint32_t)((uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000ull / spi_freq_actual) : 0;
+    uint32_t theory_spi_sum = nsamp * theory_spi_one;
     uint32_t batch_err_pct = 0;
     uint32_t spi_mean = (nsamp > 0) ? (uint32_t)(spi_sum / nsamp) : 0;
     uint32_t ws_send_us, ws_send_bytes, ws_send_seq, status_send_us;
@@ -863,8 +1099,8 @@ static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
 
 static uint32_t ws_clamp_applied_rate(uint32_t rate)
 {
-    if (rate > HW_MAX_SAMPLE_RATE)
-        return(HW_MAX_SAMPLE_RATE);
+    if (rate > hw_max_sample_rate)
+        return(hw_max_sample_rate);
     return(rate);
 }
 
@@ -987,14 +1223,14 @@ static void ws_fill_status(WS_STATUS_FRAME *st)
     pthread_mutex_unlock(&ws_mu);
     st->overruns = htonl(overrun_total);
     st->vref_mv = htonl(WS_VREF_MV);
-    st->max_rate = htonl(HW_MAX_SAMPLE_RATE);
+    st->max_rate = htonl(hw_max_sample_rate);
     st->max_samps = htonl(MAX_SAMPS);
     st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS |
                          WS_FEAT_SINGLE_DEFAULT | WS_FEAT_PWM_HYBRID | WS_FEAT_METRICS);
 
     if (verbose)
         fprintf(stderr, "STATUS appliedRate=%u appliedCount=%u maxRate=%u achievedRate=%u drops=%u overruns=%u\n",
-                sample_rate, sample_count, HW_MAX_SAMPLE_RATE, ws_achieved_rate,
+                sample_rate, sample_count, hw_max_sample_rate, ws_achieved_rate,
                 ws_drop_total, overrun_total);
 }
 
@@ -1422,9 +1658,7 @@ int main(int argc, char *argv[])
                         fprintf(stderr, "Error: exceeded max sample rate %u\n", MAX_SAMPLE_RATE);
                     else
                     {
-                        sample_rate = ws_clamp_applied_rate(r);
-                        if (r > sample_rate)
-                            fprintf(stderr, "Note: -R %u clamped to hardware max %u Hz\n", r, sample_rate);
+                        sample_rate = r;
                         sample_rate_set = 1;
                     }
                 }
@@ -1469,15 +1703,15 @@ int main(int argc, char *argv[])
             case 'V':                   // -V: verbose mode (display hex data)
                 verbose = 1;
                 break;
-            case 'M':                   // -M: data gather CSV mode (1|2|3)
+            case 'M':                   // -M: data gather CSV mode (1|2|3|4)
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
-                    fprintf(stderr, "Error: -M requires mode 1, 2, or 3\n");
+                    fprintf(stderr, "Error: -M requires mode 1, 2, 3, or 4\n");
                 else
                 {
                     gather_mode = atoi(argv[++args]);
-                    if (gather_mode < 1 || gather_mode > 3)
+                    if (gather_mode < 1 || gather_mode > 4)
                     {
-                        fprintf(stderr, "Error: gather mode must be 1, 2, or 3\n");
+                        fprintf(stderr, "Error: gather mode must be 1, 2, 3, or 4\n");
                         gather_mode = 0;
                     }
                 }
@@ -1487,6 +1721,19 @@ int main(int argc, char *argv[])
                     fprintf(stderr, "Error: no gather CSV path\n");
                 else
                     gather_csv_path = argv[++args];
+                break;
+            case 'K':                   // -K: SPI clock Hz (10 kHz .. 3 MHz cap)
+                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
+                    fprintf(stderr, "Error: -K requires SPI frequency in Hz\n");
+                else
+                {
+                    uint32_t req = (uint32_t)atoi(argv[++args]);
+                    uint32_t clamped = clamp_spi_freq_hz(req);
+                    spi_freq_hz = clamped;
+                    if (req != clamped)
+                        fprintf(stderr, "Note: -K %u clamped to %u Hz (range %u .. %u)\n",
+                                req, clamped, MIN_SPI_FREQ_HZ, ADS7883_SPI_MAX_HZ);
+                }
                 break;
             case 'W':                   // -W: websocket streaming
                 websocket_enabled = 1;
@@ -1508,6 +1755,11 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Error: -M gather modes require -W websocket streaming\n");
         exit(1);
     }
+    if (gather_mode == 4 && !hw_pwm_hybrid)
+    {
+        fprintf(stderr, "Error: -M 4 (DG4) requires -P PWM hybrid capture mode\n");
+        exit(1);
+    }
     if (gather_mode && gather_csv_path)
         dg_open_log();
 
@@ -1515,7 +1767,23 @@ int main(int argc, char *argv[])
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
     signal(SIGINT, terminate);
     pwm_range = (PWM_FREQ * 2) / sample_rate;
-    f = init_spi(SPI_FREQ);
+    f = init_spi((int)spi_freq_hz);
+    spi_freq_actual = (uint32_t)f;
+    hw_max_sample_rate = spi_freq_actual / SPI_CLKS_PER_DUAL_SAMPLE;
+    if (spi_freq_actual != spi_freq_hz)
+        printf("SPI clock: requested %u Hz, actual %u Hz (hw max rate %u Hz)\n",
+               spi_freq_hz, spi_freq_actual, hw_max_sample_rate);
+    else
+        printf("SPI clock: %u Hz (hw max dual sample rate %u Hz)\n",
+               spi_freq_actual, hw_max_sample_rate);
+
+    if (sample_rate_set)
+    {
+        uint32_t req = sample_rate;
+        sample_rate = ws_clamp_applied_rate(sample_rate);
+        if (req > sample_rate)
+            fprintf(stderr, "Note: -R %u clamped to hardware max %u Hz\n", req, sample_rate);
+    }
     
     // Show buffer info if requested
     if (show_buffer_info)
@@ -1581,22 +1849,26 @@ int main(int argc, char *argv[])
         else
             printf("Capture mode: single-SPI (default) | ring=%u | trailer=ADCT | status=ACK\n",
                    WS_RING_SLOTS);
-        printf("Hardware max sample rate: %u Hz (dual ADS7883 @ %u Hz SPI)\n",
-               HW_MAX_SAMPLE_RATE, SPI_FREQ);
+        printf("Hardware max sample rate: %u Hz (dual ADS7883 @ %u Hz SPI, %u clocks/sample)\n",
+               hw_max_sample_rate, spi_freq_actual, SPI_CLKS_PER_DUAL_SAMPLE);
         if (gather_mode)
         {
             printf("Data gather mode %d CSV -> %s\n", gather_mode,
                    gather_csv_path ? gather_csv_path : "stdout");
             if (gather_mode == 1)
             {
-                printf("  Mode 1: DG1 per-sample + DG1H hardware DMA buffer events\n");
-                printf("    DG1: spi/pack/pace/dma_a/b/c/proc/unpack/volt + theory columns\n");
-                printf("    DG1H (-H): fill/handoff/pingpong + DMA A/B/C proxy timings\n");
+                printf("  Mode 1: DG1 per-sample timing (+ DG1H on -H only)\n");
+                printf("    actual_* vs theory_* pairs for spi/pace/period/rate\n");
             }
             else if (gather_mode == 2)
                 printf("  Mode 2: per-batch acquire+process summary\n");
-            else
+            else if (gather_mode == 3)
                 printf("  Mode 3: mode 2 + WS publish/send/DG3W + queue_wait + SET latency + client METRICS\n");
+            else if (gather_mode == 4)
+            {
+                printf("  Mode 4: DG4 per-sample (-P only) DMA-A pace ping-pong + polled SPI\n");
+                printf("    actual_* vs theory_* for pace/dma_a/pingpong/spi/period/rate\n");
+            }
         }
 
         ws_set_streaming(1);
@@ -2050,7 +2322,7 @@ static int pwm_hybrid_active;
  * can wait without usleep(). Each tick calls adc_get_dual_sample() (polled).
  *
  * PWM range: pwm_range = (PWM_FREQ * 2) / sample_rate  (iosoft mark-space).
- * HW max dual rate: SPI_FREQ / 32 = 31250 Hz at 1 MHz SPI.
+ * HW max dual rate: spi_freq_actual / 32 (31250 Hz at 1 MHz SPI by default).
  */
 #define PACE_CBS(mp, dp, n)  MEM_BUS_ADDR(mp, &dp->pace_cbs[(n)])
 
@@ -2144,6 +2416,9 @@ void adc_pwm_hybrid_capture(MEM_MAP *mp, int nsamp)
         uint32_t t_spi0, t_spi1, t_pack0, t_pack1, spi_us, pack_us, pace_us = 0;
         uint16_t adc1, adc2;
 
+        dg_mode1_iter_mark(i);
+        if (gather_mode == 4)
+            dg_mode4_iter_mark(i);
         adc_pwm_hybrid_wait_tick(&dp->pace_flag, &last_pace, &pace_us);
 
         t_spi0 = dg_usec_now();
@@ -2164,8 +2439,16 @@ void adc_pwm_hybrid_capture(MEM_MAP *mp, int nsamp)
         if (spi_us > dg_paced_spi_max)
             dg_paced_spi_max = spi_us;
 
-        dg_emit_mode1(batch_seq, i, spi_us, pack_us, pace_us, adc1, adc2);
+        if (gather_mode == 1)
+            dg_mode1_store(i, spi_us, pack_us, pace_us, adc1, adc2);
+        else if (gather_mode == 4)
+            dg_mode4_store(i, spi_us, pack_us, pace_us, last_pace, adc1, adc2);
     }
+
+    if (gather_mode == 1)
+        dg_emit_mode1_flush(batch_seq, DG_CAP_PWM_HYBRID, (uint32_t)nsamp);
+    else if (gather_mode == 4)
+        dg_emit_mode4_flush(batch_seq, (uint32_t)nsamp);
 
     adc_pwm_hybrid_pace_stop();
     dp->usecs[0] = t0;
@@ -2233,6 +2516,7 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
         uint32_t t_spi0, t_spi1, t_pack0, t_pack1, spi_us, pack_us, sleep_us = 0;
         uint16_t adc1, adc2;
 
+        dg_mode1_iter_mark(i);
         t_spi0 = dg_usec_now();
         adc_get_dual_sample(&adc1, &adc2);
         t_spi1 = dg_usec_now();
@@ -2263,8 +2547,12 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
         if (spi_us > dg_paced_spi_max)
             dg_paced_spi_max = spi_us;
 
-        dg_emit_mode1(batch_seq, i, spi_us, pack_us, sleep_us, adc1, adc2);
+        if (gather_mode == 1)
+            dg_mode1_store(i, spi_us, pack_us, sleep_us, adc1, adc2);
     }
+
+    if (gather_mode == 1)
+        dg_emit_mode1_flush(batch_seq, DG_CAP_PACED, (uint32_t)nsamp);
 
     dp->usecs[0] = t0;
     dp->states[0] = 1;
@@ -2468,6 +2756,7 @@ int adc_stream_ws_single(int nsamp)
         uint16_t adc1_val, adc2_val;
         uint32_t raw;
 
+        dg_mode1_iter_mark(i);
         t_spi0 = dg_usec_now();
         adc_get_dual_sample(&adc1_val, &adc2_val);
         t_spi1 = dg_usec_now();
@@ -2505,10 +2794,14 @@ int adc_stream_ws_single(int nsamp)
         if (i == 0)
             t0 = t_spi0;
 
-        dg_emit_mode1(batch_seq, i, spi_us, pack_us, sleep_us, adc1_val, adc2_val);
+        if (gather_mode == 1)
+            dg_mode1_store(i, spi_us, pack_us, sleep_us, adc1_val, adc2_val);
     }
     batch_t1 = dg_usec_now();
     batch_us = batch_t1 - batch_t0;
+
+    if (gather_mode == 1)
+        dg_emit_mode1_flush(batch_seq, DG_CAP_SINGLE, (uint32_t)nsamp);
 
     ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
     if (verbose)
@@ -2804,18 +3097,31 @@ void destroy_fifo(char *fname, int fd)
     unlink(fname);
 }
 
-// Initialise SPI0, given desired clock freq; return actual value
+// Initialise SPI0, given desired clock freq; return actual value (<= hz, >= MIN)
 int init_spi(int hz)
 {
-    int f, div = (SPI_CLOCK_HZ / hz + 1) & ~1;
+    int f, div;
+
+    if (hz < (int)MIN_SPI_FREQ_HZ)
+        hz = (int)MIN_SPI_FREQ_HZ;
+    if (hz > (int)ADS7883_SPI_MAX_HZ)
+        hz = (int)ADS7883_SPI_MAX_HZ;
 
     gpio_set(SPI0_CE0_PIN, GPIO_ALT0, GPIO_NOPULL);
     gpio_set(SPI0_CE1_PIN, GPIO_ALT0, GPIO_NOPULL);
     gpio_set(SPI0_MISO_PIN, GPIO_ALT0, GPIO_PULLUP);
     gpio_set(SPI0_MOSI_PIN, GPIO_ALT0, GPIO_NOPULL);
     gpio_set(SPI0_SCLK_PIN, GPIO_ALT0, GPIO_NOPULL);
-    while (div==0 || (f = SPI_CLOCK_HZ/div) > MAX_SPI_FREQ)
+
+    div = (SPI_CLOCK_HZ / hz + 1) & ~1;
+    if (div < 2)
+        div = 2;
+    f = SPI_CLOCK_HZ / div;
+    while (div < 65534 && f > hz)
+    {
         div += 2;
+        f = SPI_CLOCK_HZ / div;
+    }
     *REG32(spi_regs, SPI_CS) = 0x30;
     *REG32(spi_regs, SPI_CLK) = div;
     return(f);
