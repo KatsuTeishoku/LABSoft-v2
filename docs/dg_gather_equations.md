@@ -2,7 +2,7 @@
 
 Copy each LaTeX block into **Insert → Equation** (Alt+=) in Microsoft PowerPoint.
 
-Reference: `rpi_adc_stream_web.c` v0.43, record types **DG1** (per-sample) and **DG1H** (hardware DMA buffer).
+Reference: `rpi_adc_stream_web.c` v0.51, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG1H** (`-H`), **DG2/DG3**.
 
 ---
 
@@ -115,7 +115,177 @@ V_{\mathrm{mV}} = \mathrm{round}(V \times 1000) \quad \text{(CSV: adc1\_v\_x1000
 
 ---
 
-## 5. DG1H hardware DMA buffer theory (-H)
+## 5. DG4 PWM hybrid DMA pace + polled SPI (`-P`, `-M 4`)
+
+One CSV row **per sample** while `-P` is active.  
+**Not** the `-H` hardware SPI-DMA path — only **DMA channel A** paces samples; SPI is **polled**.
+
+Gather:
+
+```bash
+sudo ./rpi_adc_stream_web -W -P -N 2000 -R 20000 -M 4 -E dg4_pwm.csv
+```
+
+Filter: `grep '^DG4,' dg4_pwm.csv`
+
+### 5.1 Architecture: DMA-A ping-pong vs sample buffer
+
+**DMA channel A (BCM2835 chan 7)** runs a **4 control-block ping-pong loop**:
+
+```latex
+\text{CB0: PWM\_FIF1} \leftarrow pwm\_val
+\;\rightarrow\;
+\text{CB1: } pace\_flag \leftarrow 1
+\;\rightarrow\;
+\text{CB2: PWM\_FIF1} \leftarrow pwm\_val
+\;\rightarrow\;
+\text{CB3: } pace\_flag \leftarrow 0
+\;\rightarrow\; \text{loop CB0}
+```
+
+```latex
+\text{CPU: spin until } pace\_flag \text{ toggles, then } \texttt{adc\_get\_dual\_sample()} \text{ (polled SPI)}
+```
+
+```latex
+\text{Sample buffer: } rxd1[i] \leftarrow \text{packed raw word (linear, not } rxd1/rxd2 \text{ swap)}
+```
+
+```latex
+\text{DMA B / DMA C: unused on } -P \quad (\texttt{actual\_dma\_b\_us} = \texttt{actual\_dma\_c\_us} = 0)
+```
+
+PWM range (iosoft mark-space):
+
+```latex
+\text{pwm\_range} = \frac{2 f_{\mathrm{PWM}}}{R_s}
+```
+
+### 5.2 Theoretical timing (computed)
+
+```latex
+R_{\mathrm{theory}} = R_{\mathrm{applied}} = R_s
+```
+
+```latex
+T_{\mathrm{theory}} = \frac{10^{6}}{R_s}\ \mu\mathrm{s}
+```
+
+```latex
+t_{\mathrm{spi,theory}} = \frac{N_{\mathrm{clk}}}{f_{\mathrm{SPI}}} \times 10^{6}
+= \frac{32}{f_{\mathrm{SPI}}} \times 10^{6}\ \mu\mathrm{s}
+```
+
+```latex
+t_{\mathrm{pace,theory}} = \max\!\left(0,\ T_{\mathrm{theory}} - t_{\mathrm{spi,theory}} - t_{\mathrm{pack}}\right)
+\approx \max\!\left(0,\ T_{\mathrm{theory}} - t_{\mathrm{spi,theory}}\right)
+```
+
+```latex
+t_{\mathrm{theory,DMA,A}} = t_{\mathrm{pace,theory}}
+```
+
+```latex
+t_{\mathrm{theory,pingpong}} = T_{\mathrm{theory}}
+\quad \text{(ideal iteration period)}
+```
+
+```latex
+t_{\mathrm{period}} = t_{\mathrm{pace}} + t_{\mathrm{spi}} + t_{\mathrm{pack}}
+```
+
+### 5.3 Measured execution times (DG4)
+
+```latex
+t_{\mathrm{pace}} = t_{\mathrm{wait,flag}} - t_{\mathrm{spin,start}}
+\quad \text{(\texttt{adc\_pwm\_hybrid\_wait\_tick})}
+```
+
+```latex
+t_{\mathrm{spi}} = t_{\mathrm{spi,end}} - t_{\mathrm{spi,start}}
+\quad \text{(\texttt{adc\_get\_dual\_sample})}
+```
+
+```latex
+t_{\mathrm{pack}} = t_{\mathrm{pack,end}} - t_{\mathrm{pack,start}}
+```
+
+```latex
+t_{\mathrm{period}} = t_{\mathrm{iter},i} - t_{\mathrm{iter},i-1}
+\quad \text{(wall between iteration starts, } i \ge 1 \text{)}
+```
+
+```latex
+t_{\mathrm{pingpong}} = t_{\mathrm{period}}
+\quad \text{(CPU-visible DMA pace period)}
+```
+
+```latex
+t_{\mathrm{DMA,A,exec}} = t_{\mathrm{pace}}
+```
+
+```latex
+R_{\mathrm{period},i} = \frac{10^{6}}{t_{\mathrm{period},i}}\ \mathrm{Hz}
+```
+
+### 5.4 Error percentages (actual vs theory)
+
+```latex
+\varepsilon_{R} =
+\left| \frac{R_{\mathrm{period},i} - R_{\mathrm{theory}}}{R_{\mathrm{theory}}} \right| \times 100
+```
+
+```latex
+\varepsilon_{\mathrm{pace}} =
+\left| \frac{t_{\mathrm{pace}} - t_{\mathrm{pace,theory}}}{t_{\mathrm{pace,theory}}} \right| \times 100
+```
+
+```latex
+\varepsilon_{\mathrm{spi}} =
+\left| \frac{t_{\mathrm{spi}} - t_{\mathrm{spi,theory}}}{t_{\mathrm{spi,theory}}} \right| \times 100
+```
+
+```latex
+\varepsilon_{T} =
+\left| \frac{t_{\mathrm{period}} - T_{\mathrm{theory}}}{T_{\mathrm{theory}}} \right| \times 100
+```
+
+```latex
+\varepsilon_{\mathrm{pingpong}} =
+\left| \frac{t_{\mathrm{pingpong}} - t_{\mathrm{theory,pingpong}}}{t_{\mathrm{theory,pingpong}}} \right| \times 100
+```
+
+```latex
+\varepsilon_{\mathrm{DMA,A}} =
+\left| \frac{t_{\mathrm{DMA,A,exec}} - t_{\mathrm{theory,DMA,A}}}{t_{\mathrm{theory,DMA,A}}} \right| \times 100
+```
+
+### 5.5 DG4 CSV column map
+
+| CSV column | Symbol | Measured? | Meaning |
+|------------|--------|-----------|---------|
+| `actual_pace_us` | \(t_{\mathrm{pace}}\) | yes | CPU wait for `pace_flag` toggle (DMA A) |
+| `theory_pace_us` | \(t_{\mathrm{pace,theory}}\) | computed | \(T_{\mathrm{theory}} - t_{\mathrm{spi,theory}}\) |
+| `actual_spi_us` | \(t_{\mathrm{spi}}\) | yes | Polled dual-ADC SPI |
+| `actual_dma_a_us` | \(t_{\mathrm{DMA,A,exec}}\) | yes | = `actual_pace_us` |
+| `actual_dma_b_us` | — | — | 0 (SPI not on DMA B) |
+| `actual_dma_c_us` | — | — | 0 (SPI not on DMA C) |
+| `actual_pingpong_us` | \(t_{\mathrm{pingpong}}\) | yes | Wall iteration period |
+| `actual_period_us` | \(t_{\mathrm{period}}\) | yes | Same as pingpong when wall timing used |
+| `pace_flag` | — | yes | `pace_flag` after wait (0 or 1) |
+| `actual_rate_from_period_hz` | \(R_{\mathrm{period},i}\) | derived | \(10^6 / t_{\mathrm{period}}\) |
+
+Example at \(R_s = 20{,}000\,\mathrm{Hz}\), \(f_{\mathrm{SPI}} = 1\,\mathrm{MHz}\):
+
+```latex
+T_{\mathrm{theory}} = 50\,\mu\mathrm{s},\quad
+t_{\mathrm{spi,theory}} = 32\,\mu\mathrm{s},\quad
+t_{\mathrm{pace,theory}} \approx 18\,\mu\mathrm{s}
+```
+
+---
+
+## 6. DG1H hardware DMA buffer theory (-H)
 
 One CSV row per ping-pong buffer completion (`rxd1` or `rxd2`).
 
@@ -157,6 +327,7 @@ t_{\mathrm{DMA,A,proxy}} = t_{\mathrm{handoff}}
 t_{\mathrm{DMA,B,proxy}} = t_{\mathrm{fill}}
 ```
 
+
 ```latex
 t_{\mathrm{DMA,C,proxy}} = t_{\mathrm{fill}}
 ```
@@ -186,7 +357,7 @@ R_{\mathrm{achieved}} = \frac{N \cdot 10^{6}}{t_{\mathrm{batch}}}\ \mathrm{Hz}
 
 ---
 
-## 6. End-to-end processing chain (DG1H)
+## 7. End-to-end processing chain (DG1H)
 
 ```latex
 T_{\mathrm{e2e}} \approx t_{\mathrm{fill}} + t_{\mathrm{proc}} + t_{\mathrm{unpack}} + t_{\mathrm{volt}} + t_{\mathrm{publish}}
@@ -257,13 +428,14 @@ Test: `adc_stream_metrics_client.html` + `-M 3 -E ws.csv`. Filter: `grep '^DG3W,
 
 ```latex
 \begin{aligned}
-f_{\mathrm{PWM}} &= 10^{6}\ \mathrm{Hz}, \quad f_{\mathrm{SPI}} = 10^{6}\ \mathrm{Hz}, \quad N_{\mathrm{clk}} = 32 \\[4pt]
-R_{\mathrm{max}} &= f_{\mathrm{SPI}}/N_{\mathrm{clk}} = 31{,}250\ \mathrm{Hz} \\[4pt]
-T_{\mathrm{theory}} &= 10^{6}/R_s\ \mu\mathrm{s}, \quad t_{\mathrm{spi,theory}} = 32\ \mu\mathrm{s} \\[4pt]
-t_{\mathrm{period}} &= t_{\mathrm{spi}} + t_{\mathrm{pack}} + t_{\mathrm{pace}} \quad \text{(DG1)} \\[4pt]
-t_{\mathrm{fill}} &= t_{\mathrm{ready}} - usecs[n] \quad \text{(DG1H)} \\[4pt]
-t_{\mathrm{handoff}} &= usecs[n] - usecs[n-1] \quad \text{(DG1H, DMA A proxy)} \\[4pt]
-V &= \dfrac{\mathrm{raw}}{4096}\, V_{\mathrm{ref}}, \quad V_{\mathrm{ref}} = 5.0\ \mathrm{V}
+f_{\mathrm{PWM}} &= 10^{6}\ \mathrm{Hz}, \quad N_{\mathrm{clk}} = 32 \\[4pt]
+R_{\mathrm{max}} &= f_{\mathrm{SPI}}/N_{\mathrm{clk}} \\[4pt]
+T_{\mathrm{theory}} &= 10^{6}/R_s\ \mu\mathrm{s} \\[4pt]
+t_{\mathrm{period}} &= t_{\mathrm{pace}} + t_{\mathrm{spi}} + t_{\mathrm{pack}} \quad \text{(DG1/DG4)} \\[4pt]
+t_{\mathrm{DMA,A}} &= t_{\mathrm{pace}} \quad \text{(DG4, } -P \text{)} \\[4pt]
+t_{\mathrm{pingpong}} &= t_{\mathrm{iter},i} - t_{\mathrm{iter},i-1} \quad \text{(DG4)} \\[4pt]
+t_{\mathrm{fill}} &= t_{\mathrm{ready}} - usecs[n] \quad \text{(DG1H, } -H \text{)} \\[4pt]
+V &= \dfrac{\mathrm{raw}}{4096}\, V_{\mathrm{ref}}
 \end{aligned}
 ```
 
@@ -275,14 +447,17 @@ V &= \dfrac{\mathrm{raw}}{4096}\, V_{\mathrm{ref}}, \quad V_{\mathrm{ref}} = 5.0
 # DG1 per-sample (polled baseline)
 sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -M 1 -E dg1_single.csv
 
-# DG1 per-sample (PWM hybrid -P)
+# DG1 per-sample (PWM hybrid -P) — general timing
 sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -P -M 1 -E dg1_pwm.csv
+
+# DG4 per-sample (-P only): DMA-A pace ping-pong + polled SPI breakdown
+sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -P -M 4 -E dg4_pwm.csv
 
 # DG1H buffer events (hardware DMA -H)
 sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -H -M 1 -E dg1h_hw.csv
 ```
 
-Filter CSV: `grep '^DG1,' file.csv` for per-sample; `grep '^DG1H,' file.csv` for buffer events.
+Filter CSV: `grep '^DG1,' file.csv` | `grep '^DG4,' file.csv` | `grep '^DG1H,' file.csv`
 
 ```bash
 # WebSocket integration (DG3 + DG3W rows)
