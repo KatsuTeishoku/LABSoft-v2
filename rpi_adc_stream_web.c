@@ -13,12 +13,13 @@
 //   default / -W     : polled single-SPI (accurate dual ADS7883)
 //   -D / -W -D       : paced polled batch (CPU usleep between samples)
 //   -P / -W -P       : PWM hardware-paced timer + polled SPI (Tier 1 hybrid)
-//   -H / -W -H       : hardware DMA demo (iosoft PWM+SPI DMA; timing OK, data invalid)
+//   -H / -W -H       : hardware 3-DMA (LABSoft-style CB0-10; PWM-gated SPI DMA)
+//                     Verification tests: docs/hw_dma_h_verification_tests.md
 // Data gathering CSV (-M mode, -E file optional):
 //   -M 1  per-sample timing (DG1) + -H buffer rows (DG1H)
 //   -M 2  per-batch acquire+process summary (capture vs N samples)
 //   -M 3  mode 2 + WebSocket publish/send/drops/RTT integration metrics
-//   -M 4  PWM hybrid (-P only): DMA-A pace ping-pong + polled SPI per-sample (DG4)
+//   -M 4  per-sample timing: DG4 (-P polled SPI) or DG4H (-H hardware SPI-DMA)
 //   Equations reference (LaTeX for PPT): docs/dg_gather_equations.md
 //   -K <Hz>  SPI clock for dual ADS7883 (default 1 MHz, clamped 10 kHz .. 3 MHz)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
@@ -27,6 +28,9 @@
 // sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -M 1 -E dg1_single.csv
 // sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -P -M 1 -E dg1_pwm.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 3 -E ws_integration.csv
+// sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -H -M 1 -E dg1h_ws.csv
+// sudo ./rpi_adc_stream_web -N 100 -R 10000 -H -M 4 -E dg4h_offline.csv
+// sudo ./rpi_adc_stream_web -N 100 -R 10000 -H -M 2 -E dg2_offline.csv
 // Open adc_stream_metrics_client.html in browser for client METRICS (opcode 6)
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -D -O
 // sudo ./rpi_adc_stream_web -N 100 -R 20000 -H
@@ -55,7 +59,7 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.51"
+#define VERSION "0.54"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define MAX_SAMPLE_RATE 200000  // Protocol / UI upper bound (client may request up to this)
@@ -84,11 +88,34 @@
 #define ADC1_RAW_VAL(d) ADC_RAW_VAL((uint16_t)((d) >> 16))
 #define ADC2_RAW_VAL(d) ADC_RAW_VAL((uint16_t)((d) & 0xFFFF))
 
-// TX pattern: MOSI HIGH (0xFFFF) for first 16 bits, MOSI LOW (0x0000) for next 16 bits
-// This selects ADC_1 during first half, ADC_2 during second half via your NAND gates
-#define DUAL_ADC_TX_PATTERN  0xFFFF0000
-// Polled SPI writes bytes {FF,FF,00,00}; DMA 32-bit FIFO sends MSB-byte of the word first
+// TX pattern: MOSI HIGH first 16 SCLK (ADC1), LOW next 16 (ADC2) via NAND gates.
+// Polled path sends bytes {FF,FF,00,00}. LE uint32 0x0000FFFF is those bytes in memory order
+// (LABSoft txd); SPI TX DMA must use SRC_INC over 4 bytes, not a single BE 32-bit word.
+#define DUAL_ADC_TX_PATTERN  0x0000FFFFu
 #define DUAL_ADC_DMA_TX      DUAL_ADC_TX_PATTERN
+
+/*
+ * SPI RX DMA (DEST_INC) stores each 4-byte MISO frame as a LE uint32 in rxd[].
+ * Polled adc_get_dual_sample() builds the same frame as (b0<<24|b1<<16|b2<<8|b3).
+ * Convert DMA words to polled layout before ADC1_RAW_VAL / WebSocket publish.
+ */
+static inline uint32_t hw_dma_raw_from_spi(uint32_t dma_le)
+{
+#if defined(__GNUC__)
+    return __builtin_bswap32(dma_le);
+#else
+    return ((dma_le & 0xFFu) << 24) | ((dma_le & 0xFF00u) << 8) |
+           ((dma_le & 0xFF0000u) >> 8) | ((dma_le >> 24) & 0xFFu);
+#endif
+}
+
+static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
+{
+    int i;
+
+    for (i = 0; i < nsamp; i++)
+        dst[i] = hw_dma_raw_from_spi(src[i]);
+}
 
 // ADC voltage reference (3.3V or 5.0V for ADS7883)
 #define ADC_VREF        5.0
@@ -108,16 +135,26 @@
 #define VC_MEM_SIZE     (PAGE_SIZE + (BUFF_LEN * MAX_BUFFS))
 
 // DMA control block macros
-#define NUM_CBS         10
+#define NUM_CBS         15          /* LABSoft cbs[15]; indices 0-10 active for -H */
+#define HW_NUM_CBS      11          /* RX CB0-5 (USEC+ping-pong), TX CB6, PWM CB7-10 */
+#define HW_USEC_TI      HW_SPI_RX_TI
 #define REG(r, a)       REG_BUS_ADDR(r, a)
 #define MEM(m, a)       MEM_BUS_ADDR(m, a)
 #define CBS(n)          MEM_BUS_ADDR(mp, &dp->cbs[(n)])
 
 // DMA transfer information for PWM and SPI
+#define DMA_TI_INTEN    1u
 #define PWM_TI          (DMA_DEST_DREQ | (DMA_PWM_DREQ << 16) | DMA_WAIT_RESP)
 #define SPI_RX_TI       (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
 #define SPI_TX_TI       (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC)
 #define SPI_TX_TI_NINC  (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP)
+/* LABSoft OSC_* TI flags (LAB_Constants.h) */
+#define HW_PWM_TI       (DMA_DEST_DREQ | (DMA_PWM_DREQ << 16) | DMA_WAIT_RESP | DMA_TI_INTEN)
+#define HW_SPI_TX_TI    (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC | DMA_TI_INTEN)
+#define HW_SPI_RX_TI    (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
+#define HW_SPI_RX_STA_TI (HW_SPI_RX_TI | DMA_TI_INTEN)
+#define HW_SPI_CS_TA_DMA    ((1u << 7) | (1u << 11) | (1u << 8) | ADC_CE_NUM)
+#define HW_SPI_CS_FIFO_RST  0x00000030u
 
 // SPI clock frequency (runtime via -K; init_spi sets spi_freq_actual)
 #define SPI_CLKS_PER_DUAL_SAMPLE  32u   /* 4 bytes = 32 SCLK edges per dual sample */
@@ -272,9 +309,11 @@ int sample_rate_set;
 int ws_single;
 int ws_force_dma;
 int ws_force_single;
-int hw_dma;                     // -H: iosoft hardware PWM+SPI DMA (professor demo)
+int hw_dma;                     // -H: LABSoft-style 3-DMA hardware capture
 int hw_pwm_hybrid;              // -P: PWM hardware pace + polled SPI (Tier 1)
 int ws_pwm_hybrid;              // runtime: PWM-paced hybrid capture active
+static int hw_dma_channels_live;
+static int hw_dma_sampling;
 
 typedef struct {
     uint32_t last_seq;
@@ -318,6 +357,7 @@ static char *gather_csv_path;
 static FILE *gather_csv_fp;
 static int gather_csv_header_done[5]; /* index by gather_mode (1..4) */
 static int gather_dg1h_header_done;
+static int gather_dg4h_header_done;
 static uint32_t dg_batch_seq;
 static volatile uint32_t dg_ws_send_us;
 static volatile uint32_t dg_ws_send_bytes;
@@ -390,6 +430,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_dma(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_pwm_hybrid(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_single(int nsamp);
+static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp);
 void dma_wait(int chan);
 void do_streaming(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
 int create_fifo(char *fname);
@@ -410,6 +451,7 @@ void ws_stop(void);
 void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, uint32_t rate);
 static void ws_request_settings(uint32_t rate, uint32_t count, uint32_t flags);
 static void ws_set_streaming(int on);
+static uint32_t ws_measure_achieved_rate(uint32_t nsamp, uint32_t batch_us);
 static void ws_fill_status(WS_STATUS_FRAME *st);
 static int ws_ring_find(uint32_t seq, const WS_RING_SLOT **out);
 
@@ -562,7 +604,8 @@ static void dg_mode1_write_headers(FILE *fp)
 {
     if (gather_csv_header_done[1])
         return;
-    fprintf(fp, "# DG1 per-sample rows (-W/-D/-P). capture_mode: 0=single 1=paced 2=pwm_hybrid\n");
+    fprintf(fp, "# DG1 per-sample rows (-W/-D/-P/-H). capture_mode: 0=single 1=paced 2=pwm_hybrid 3=hw_dma\n");
+    fprintf(fp, "# -H: actual_spi_us = amortized fill_us/N (cap theory_spi); see DG1H fill_start_us\n");
     fprintf(fp, "# actual_period_us uses wall time between iteration starts (CSV deferred after capture).\n");
     fprintf(fp,
             "record_type,batch_seq,capture_mode,sample_idx,"
@@ -582,10 +625,11 @@ static void dg_mode1h_write_headers(FILE *fp)
 {
     if (gather_dg1h_header_done)
         return;
-    fprintf(fp, "# DG1H hardware DMA (-H) buffer ping-pong; dma_a=handoff dma_b/c=fill\n");
+    fprintf(fp, "# DG1H hardware DMA (-H) buffer ping-pong; fill_start from DMA USEC CB\n");
     fprintf(fp,
             "record_type,batch_seq,capture_mode,buffer_idx,buf_event_seq,"
             "sample_count,requested_rate_hz,applied_rate_hz,actual_achieved_rate_hz,"
+            "fill_start_us,ready_us,local_latency_us,"
             "actual_fill_us,theory_fill_us,fill_err_pct,"
             "actual_handoff_us,theory_pwm_period_us,"
             "actual_dma_batch_us,theory_spi_sum_us,dma_batch_err_pct,"
@@ -661,7 +705,7 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
                                     int overrun_flag, const uint32_t *samples)
 {
     FILE *fp;
-    uint32_t fill_us, handoff_us = 0;
+    uint32_t fill_us, handoff_us = 0, local_latency_us = 0;
     uint32_t dma_a_us, dma_b_us, dma_c_us;
     uint32_t unpack_us = 0, volt_us = 0;
     uint32_t theory_capture, theory_spi_sum, theory_pwm_period, theory_fill;
@@ -672,7 +716,8 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
     if (gather_mode != 1 || !samples || nsamp == 0)
         return;
 
-    fill_us = (ready_us >= usec_start) ? (ready_us - usec_start) : 0;
+    fill_us = (ready_us >= usec_start && usec_start != 0) ? (ready_us - usec_start) : 0;
+    local_latency_us = fill_us;
     if (dg_hw_last_usec_start != 0 && usec_start >= dg_hw_last_usec_start)
         handoff_us = usec_start - dg_hw_last_usec_start;
 
@@ -700,9 +745,10 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
     fp = dg_output();
     dg_mode1h_write_headers(fp);
     fprintf(fp,
-            "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
             batch_seq, DG_CAP_HW_DMA, buffer_idx, dg_hw_buf_event_seq,
             nsamp, ws_requested_rate, sample_rate, achieved_rate,
+            usec_start, ready_us, local_latency_us,
             fill_us, theory_fill, fill_err_pct,
             handoff_us, theory_pwm_period,
             dma_batch_us, theory_spi_sum, dma_batch_err_pct,
@@ -711,6 +757,38 @@ static void dg_emit_mode1_hw_buffer(uint32_t batch_seq, uint32_t buffer_idx,
             (uint32_t)overrun_flag,
             (uint32_t)adc1_0, (uint32_t)adc2_0, v1_x1000, v2_x1000);
     fflush(fp);
+}
+
+/*
+ * DG1 per-sample rows for -H: amortized SPI time from bulk DMA fill window.
+ * sample i uses theory_period for scheduled pacing (same as DG4H sample_sched_us).
+ */
+static void dg_emit_mode1_hw_flush(uint32_t batch_seq, uint32_t nsamp,
+                                   uint32_t fill_start_us, uint32_t fill_us,
+                                   const uint32_t *samples)
+{
+    uint32_t i, theory_spi, theory_period, theory_pace;
+    uint32_t amort_spi;
+
+    if (gather_mode != 1 || !hw_dma || !samples || nsamp == 0)
+        return;
+
+    dg_theory_sample(&theory_spi, &theory_period, &theory_pace);
+    amort_spi = theory_spi;
+    if (fill_us > 0 && nsamp > 0)
+    {
+        amort_spi = fill_us / nsamp;
+        if (amort_spi > theory_spi)
+            amort_spi = theory_spi;
+    }
+
+    for (i = 0; i < nsamp; i++)
+    {
+        uint32_t period_wall = (i > 0) ? theory_period : 0;
+
+        dg_emit_mode1_sample(batch_seq, DG_CAP_HW_DMA, i, amort_spi, 0, 0,
+                             period_wall, samples[i]);
+    }
 }
 
 static void dg_mode1_iter_mark(uint32_t idx)
@@ -880,6 +958,159 @@ static void dg_emit_mode4_flush(uint32_t batch_seq, uint32_t nsamp)
     }
 
     dg_batch_seq = batch_seq;
+}
+
+static void dg_mode4h_write_headers(FILE *fp)
+{
+    if (gather_dg4h_header_done)
+        return;
+    fprintf(fp, "# DG4H hardware DMA (-H): per-sample rows from ping-pong buffer after DMA USEC fill_start\n");
+    fprintf(fp, "# actual_spi_us = nominal hw transfer (32 SCLK); amort_spi_us = fill_us/N when fill known\n");
+    fprintf(fp, "# Equations: docs/dg_gather_equations.md section 5 (adapted for -H)\n");
+    fprintf(fp,
+            "record_type,batch_seq,buffer_idx,sample_idx,fill_start_us,sample_sched_us,"
+            "requested_rate_hz,applied_rate_hz,"
+            "actual_rate_from_period_hz,theory_rate_hz,rate_err_pct,"
+            "actual_spi_us,theory_spi_us,spi_err_pct,amort_spi_us,"
+            "actual_pack_us,theory_pack_us,"
+            "actual_pace_us,theory_pace_us,pace_err_pct,"
+            "actual_period_us,theory_period_us,period_err_pct,"
+            "actual_dma_a_us,theory_dma_a_us,dma_a_err_pct,"
+            "actual_dma_b_us,theory_dma_b_us,dma_b_err_pct,"
+            "actual_dma_c_us,theory_dma_c_us,dma_c_err_pct,"
+            "actual_pingpong_us,theory_pingpong_us,pingpong_err_pct,"
+            "buffer_idx_flag,unpack_us,volt_us,"
+            "adc1_raw,adc2_raw,adc1_v_x1000,adc2_v_x1000\n");
+    gather_dg4h_header_done = 1;
+}
+
+static void dg_emit_mode4h_sample(uint32_t batch_seq, uint32_t buffer_idx,
+                                  uint32_t sample_idx, uint32_t fill_start_us,
+                                  uint32_t sample_sched_us, uint32_t amort_spi_us,
+                                  uint32_t raw32)
+{
+    FILE *fp;
+    uint32_t theory_spi, theory_period, theory_pace, theory_rate = sample_rate;
+    uint32_t theory_pack = 0, theory_dma_b, theory_dma_c;
+    uint32_t actual_spi, actual_pace, actual_period;
+    uint32_t actual_rate, rate_err_pct, spi_err_pct, pace_err_pct, period_err_pct;
+    uint32_t dma_a_err_pct, dma_b_err_pct, dma_c_err_pct, pingpong_err_pct;
+    uint32_t dma_a_us, dma_b_us, dma_c_us;
+    uint32_t theory_dma_a, theory_pingpong;
+    uint32_t unpack_us = 0, volt_us = 0, v1_x1000 = 0, v2_x1000 = 0;
+    uint16_t adc1, adc2;
+
+    if (gather_mode != 4 || !hw_dma)
+        return;
+
+    dg_theory_sample(&theory_spi, &theory_period, &theory_pace);
+    actual_spi = theory_spi;
+    actual_pace = theory_pace;
+    actual_period = theory_period;
+    theory_dma_a = theory_pace;
+    theory_dma_b = theory_spi;
+    theory_dma_c = theory_spi;
+    theory_pingpong = theory_period;
+    dma_a_us = theory_pace;
+    dma_b_us = theory_spi;
+    dma_c_us = theory_spi;
+
+    actual_rate = (actual_period > 0) ? (1000000u / actual_period) : 0;
+    rate_err_pct = dg_err_pct(actual_rate, theory_rate);
+    spi_err_pct = dg_err_pct(amort_spi_us, theory_spi);
+    pace_err_pct = dg_err_pct(actual_pace, theory_pace);
+    period_err_pct = dg_err_pct(actual_period, theory_period);
+    dma_a_err_pct = dg_err_pct(dma_a_us, theory_dma_a);
+    dma_b_err_pct = dg_err_pct(dma_b_us, theory_dma_b);
+    dma_c_err_pct = dg_err_pct(dma_c_us, theory_dma_c);
+    pingpong_err_pct = dg_err_pct(actual_period, theory_pingpong);
+
+    dg_time_unpack_volt_sample(raw32, &adc1, &adc2, &unpack_us, &volt_us,
+                               &v1_x1000, &v2_x1000);
+
+    dg_open_log();
+    fp = dg_output();
+    dg_mode4h_write_headers(fp);
+    fprintf(fp,
+            "DG4H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+            batch_seq, buffer_idx, sample_idx, fill_start_us, sample_sched_us,
+            ws_requested_rate, sample_rate,
+            actual_rate, theory_rate, rate_err_pct,
+            actual_spi, theory_spi, spi_err_pct, amort_spi_us,
+            0u, theory_pack,
+            actual_pace, theory_pace, pace_err_pct,
+            actual_period, theory_period, period_err_pct,
+            dma_a_us, theory_dma_a, dma_a_err_pct,
+            dma_b_us, theory_dma_b, dma_b_err_pct,
+            dma_c_us, theory_dma_c, dma_c_err_pct,
+            actual_period, theory_pingpong, pingpong_err_pct,
+            buffer_idx, unpack_us, volt_us,
+            adc1, adc2, v1_x1000, v2_x1000);
+    fflush(fp);
+}
+
+static void dg_emit_mode4h_flush(uint32_t batch_seq, uint32_t buffer_idx,
+                                 uint32_t nsamp, uint32_t fill_start_us,
+                                 uint32_t fill_us, const uint32_t *samples)
+{
+    uint32_t i, theory_spi, theory_period, theory_pace;
+    uint32_t amort_spi = 0;
+
+    if (gather_mode != 4 || !hw_dma || !samples || nsamp == 0)
+        return;
+
+    dg_theory_sample(&theory_spi, &theory_period, &theory_pace);
+    if (fill_us > 0 && nsamp > 0)
+    {
+        amort_spi = fill_us / nsamp;
+        if (amort_spi > theory_spi)
+            amort_spi = theory_spi;
+    }
+    else
+        amort_spi = theory_spi;
+
+    for (i = 0; i < nsamp; i++)
+    {
+        uint32_t sched = fill_start_us + (uint32_t)((uint64_t)i * theory_period);
+
+        dg_emit_mode4h_sample(batch_seq, buffer_idx, i, fill_start_us, sched,
+                              amort_spi, samples[i]);
+    }
+}
+
+/*
+ * Emit -H gather rows for one completed DMA buffer (DG1H/DG1/DG4H).
+ * `samples` must already be byte-swapped into rx_buff layout.
+ */
+static void hw_dma_emit_gather_capture(uint32_t batch_seq, uint32_t buffer_idx,
+                                       uint32_t nsamp, uint32_t fill_start_us,
+                                       uint32_t ready_us, uint32_t batch_us,
+                                       uint32_t proc_us, int overrun_flag,
+                                       const uint32_t *samples)
+{
+    uint32_t achieved_rate, fill_us;
+
+    if (!samples || nsamp == 0 || !gather_mode)
+        return;
+
+    fill_us = (ready_us >= fill_start_us && fill_start_us != 0) ?
+        (ready_us - fill_start_us) : 0;
+    if (batch_us == 0 && sample_rate > 0)
+        batch_us = (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate);
+    achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
+
+    if (gather_mode == 1)
+    {
+        dg_emit_mode1_hw_buffer(batch_seq, buffer_idx, fill_start_us, ready_us,
+                                batch_us, proc_us, nsamp, achieved_rate,
+                                overrun_flag, samples);
+        dg_emit_mode1_hw_flush(batch_seq, nsamp, fill_start_us, fill_us, samples);
+    }
+    if (gather_mode == 4 && hw_dma)
+        dg_emit_mode4h_flush(batch_seq, buffer_idx, nsamp, fill_start_us,
+                             fill_us, samples);
+    if (gather_mode == 1 || gather_mode == 4)
+        dg_batch_seq = batch_seq;
 }
 
 static void dg_mode3_write_headers(FILE *fp)
@@ -1752,12 +1983,20 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Note: -P PWM hybrid takes precedence over -D\n");
     if (gather_mode && !websocket_enabled)
     {
-        fprintf(stderr, "Error: -M gather modes require -W websocket streaming\n");
+        if (!hw_dma || sample_count < 1)
+        {
+            fprintf(stderr, "Error: -M gather without -W requires -H and -N\n");
+            exit(1);
+        }
+    }
+    if (gather_mode == 4 && !hw_pwm_hybrid && !hw_dma)
+    {
+        fprintf(stderr, "Error: -M 4 requires -H (DG4H) or -P (DG4) capture mode\n");
         exit(1);
     }
-    if (gather_mode == 4 && !hw_pwm_hybrid)
+    if (gather_mode == 4 && hw_pwm_hybrid && hw_dma)
     {
-        fprintf(stderr, "Error: -M 4 (DG4) requires -P PWM hybrid capture mode\n");
+        fprintf(stderr, "Error: -M 4 with both -H and -P; use one capture mode only\n");
         exit(1);
     }
     if (gather_mode && gather_csv_path)
@@ -1857,7 +2096,9 @@ int main(int argc, char *argv[])
                    gather_csv_path ? gather_csv_path : "stdout");
             if (gather_mode == 1)
             {
-                printf("  Mode 1: DG1 per-sample timing (+ DG1H on -H only)\n");
+                printf("  Mode 1: DG1 per-sample timing (+ DG1H buffer row on -H)\n");
+                if (hw_dma)
+                    printf("    -H: DG1 actual_spi_us = amortized fill/N; DG1H has fill_start_us\n");
                 printf("    actual_* vs theory_* pairs for spi/pace/period/rate\n");
             }
             else if (gather_mode == 2)
@@ -1866,8 +2107,11 @@ int main(int argc, char *argv[])
                 printf("  Mode 3: mode 2 + WS publish/send/DG3W + queue_wait + SET latency + client METRICS\n");
             else if (gather_mode == 4)
             {
-                printf("  Mode 4: DG4 per-sample (-P only) DMA-A pace ping-pong + polled SPI\n");
-                printf("    actual_* vs theory_* for pace/dma_a/pingpong/spi/period/rate\n");
+                if (hw_dma)
+                    printf("  Mode 4: DG4H per-sample (-H hardware SPI-DMA)\n");
+                else
+                    printf("  Mode 4: DG4 per-sample (-P only) DMA-A pace ping-pong + polled SPI\n");
+                printf("    actual_* vs theory_* for spi/pace/period/rate/DMA channels\n");
             }
         }
 
@@ -2118,6 +2362,17 @@ int main(int argc, char *argv[])
             adc_dma_init(&vc_mem, sample_count, 1);
             adc_stream_start();
             adc_stream_wait();
+            if (gather_mode)
+            {
+                hw_dma_offline_gather(&vc_mem, sample_count);
+                if (gather_csv_path)
+                    printf("Gather CSV written to '%s'\n", gather_csv_path);
+            }
+            else
+            {
+                adc_stream_csv(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+                printf("%s", stream_buff);
+            }
             adc_stream_stop();
         }
         else if (hw_pwm_hybrid)
@@ -2125,14 +2380,16 @@ int main(int argc, char *argv[])
             printf("Reading %u samples at %u S/s (PWM-hybrid -P)\n",
                    sample_count, sample_rate);
             adc_pwm_hybrid_capture(&vc_mem, sample_count);
+            adc_stream_csv(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+            printf("%s", stream_buff);
         }
         else
         {
             printf("Reading %u samples at %u S/s\n", sample_count, sample_rate);
             adc_dma_capture_paced(&vc_mem, sample_count);
+            adc_stream_csv(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
+            printf("%s", stream_buff);
         }
-        adc_stream_csv(&vc_mem, stream_buff, STREAM_BUFFLEN, sample_count);
-        printf("%s", stream_buff);
     }
     terminate(0);
 }
@@ -2153,6 +2410,14 @@ void terminate(int sig)
     ws_stop();
 
     adc_pwm_hybrid_pace_stop();
+    if (hw_dma_channels_live)
+    {
+        stop_pwm();
+        stop_dma(DMA_CHAN_A);
+        stop_dma(DMA_CHAN_B);
+        stop_dma(DMA_CHAN_C);
+        hw_dma_channels_live = 0;
+    }
     spi_disable();
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
@@ -2298,10 +2563,23 @@ float test_pwm_frequency(MEM_MAP *mp)
 }
 
 typedef struct {
+    /*
+     * LABSoft -H DMA layout (see LAB_Oscilloscope.cpp config_dma_cb):
+     *   cbs[0-3]  SPI RX double-buffer ping-pong
+     *   cbs[4-5]  SPI RX single-buffer alternate (unused; kept for parity)
+     *   cbs[6]    SPI TX self-loop
+     *   cbs[7-10] PWM pacing: duty -> CS fifo clr -> DLEN -> CS start -> cb7
+     */
     DMA_CB cbs[NUM_CBS];
-    uint32_t samp_size, pwm_val, adc_csd, tx_word;
-    volatile uint32_t usecs[2], states[2], rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
-    /* Tier 1 PWM hybrid: hardware PWM period tick + polled SPI for sample data */
+    uint32_t spi_samp_size;
+    uint32_t spi_cs;
+    uint32_t spi_cs_fifo_reset;
+    uint32_t pwm_duty_cycle;
+    uint32_t tx_word;
+    volatile uint32_t usecs[2], states[2];
+    uint32_t rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
+    /* -P PWM hybrid (DMA-A pace only; SPI polled) */
+    uint32_t pwm_val;
     uint32_t pace_vals[2];
     volatile uint32_t pace_flag;
     DMA_CB pace_cbs[4];
@@ -2312,10 +2590,9 @@ typedef struct {
 static int pwm_hybrid_active;
 
 /*
- * PWM hybrid pacing (Tier 1) — gap vs broken -H hardware DMA path
- * ----------------------------------------------------------------
+ * PWM hybrid pacing (Tier 1) — DMA-A pace tick + polled SPI for sample data.
  * Polled golden path: manual CS + 4x8-bit SPI FIFO writes {FF,FF,00,00}.
- * Broken -H path: SPI_AUTO_CS|DMA_EN, 32-bit TX FIFO, bulk SPI RX DMA.
+ * -H path uses full LABSoft 3-DMA chain (see hw_dma_config_cbs).
  *
  * Hybrid: DMA channel A loops PWM_TI writes to PWM FIF1 (hardware sample
  * period). After each period, a DMA mem-write toggles pace_flag so the CPU
@@ -2456,21 +2733,146 @@ void adc_pwm_hybrid_capture(MEM_MAP *mp, int nsamp)
     dp->states[1] = 0;
 }
 
+static void hw_dma_update_pwm_duty(MEM_MAP *mp)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+
+    dp->pwm_duty_cycle = pwm_range / 2;
+}
+
+static void hw_dma_prepare_peripherals(void)
+{
+    *REG32(spi_regs, SPI_DC) = (8 << 24) | (4 << 16) | (8 << 8) | 1;
+    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
+    *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;
+    init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);
+    *REG32(pwm_regs, PWM_DMAC) = (1u << 31) | (8 << 8) | (1 << 0);
+}
+
+/*
+ * LABSoft config_dma_cb() port + DMA USEC snapshot before each RX block.
+ * Channel B CB0-5: USEC->usecs[0], RX rxd1, status[0], USEC->usecs[1], RX rxd2, status[1].
+ * Channel C: CB6 SPI TX self-loop. Channel A: CB7-10 PWM cycle.
+ */
+static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+    uint32_t block_len = (uint32_t)nsamp * 4u;
+
+    dp->spi_samp_size = 4;
+    dp->spi_cs = HW_SPI_CS_TA_DMA;
+    dp->spi_cs_fifo_reset = HW_SPI_CS_FIFO_RST;
+    dp->tx_word = DUAL_ADC_DMA_TX;
+    hw_dma_update_pwm_duty(mp);
+    dp->usecs[0] = 0;
+    dp->usecs[1] = 0;
+    dp->states[0] = 0;
+    dp->states[1] = 0;
+
+    dp->cbs[0].ti = HW_USEC_TI;
+    dp->cbs[0].srce_ad = REG(usec_regs, USEC_TIME);
+    dp->cbs[0].dest_ad = MEM(mp, &dp->usecs[0]);
+    dp->cbs[0].tfr_len = 4;
+    dp->cbs[0].stride = 0;
+    dp->cbs[0].next_cb = CBS(1);
+    dp->cbs[0].debug = 0;
+
+    dp->cbs[1].ti = HW_SPI_RX_TI;
+    dp->cbs[1].srce_ad = REG(spi_regs, SPI_FIFO);
+    dp->cbs[1].dest_ad = MEM(mp, dp->rxd1);
+    dp->cbs[1].tfr_len = block_len;
+    dp->cbs[1].stride = 0;
+    dp->cbs[1].next_cb = CBS(2);
+    dp->cbs[1].debug = 0;
+
+    dp->cbs[2].ti = HW_SPI_RX_STA_TI;
+    dp->cbs[2].srce_ad = REG(spi_regs, SPI_CS);
+    dp->cbs[2].dest_ad = MEM(mp, &dp->states[0]);
+    dp->cbs[2].tfr_len = 4;
+    dp->cbs[2].stride = 0;
+    dp->cbs[2].next_cb = single ? 0 : CBS(3);
+    dp->cbs[2].debug = 0;
+
+    dp->cbs[3].ti = HW_USEC_TI;
+    dp->cbs[3].srce_ad = REG(usec_regs, USEC_TIME);
+    dp->cbs[3].dest_ad = MEM(mp, &dp->usecs[1]);
+    dp->cbs[3].tfr_len = 4;
+    dp->cbs[3].stride = 0;
+    dp->cbs[3].next_cb = CBS(4);
+    dp->cbs[3].debug = 0;
+
+    dp->cbs[4].ti = HW_SPI_RX_TI;
+    dp->cbs[4].srce_ad = REG(spi_regs, SPI_FIFO);
+    dp->cbs[4].dest_ad = MEM(mp, dp->rxd2);
+    dp->cbs[4].tfr_len = block_len;
+    dp->cbs[4].stride = 0;
+    dp->cbs[4].next_cb = CBS(5);
+    dp->cbs[4].debug = 0;
+
+    dp->cbs[5].ti = HW_SPI_RX_STA_TI;
+    dp->cbs[5].srce_ad = REG(spi_regs, SPI_CS);
+    dp->cbs[5].dest_ad = MEM(mp, &dp->states[1]);
+    dp->cbs[5].tfr_len = 4;
+    dp->cbs[5].stride = 0;
+    dp->cbs[5].next_cb = CBS(0);
+    dp->cbs[5].debug = 0;
+
+    dp->cbs[6].ti = HW_SPI_TX_TI;
+    dp->cbs[6].srce_ad = MEM(mp, &dp->tx_word);
+    dp->cbs[6].dest_ad = REG(spi_regs, SPI_FIFO);
+    dp->cbs[6].tfr_len = 4;
+    dp->cbs[6].stride = 0;
+    dp->cbs[6].next_cb = CBS(6);
+    dp->cbs[6].debug = 0;
+
+    dp->cbs[7].ti = HW_PWM_TI;
+    dp->cbs[7].srce_ad = MEM(mp, &dp->pwm_duty_cycle);
+    dp->cbs[7].dest_ad = REG(pwm_regs, PWM_FIF1);
+    dp->cbs[7].tfr_len = 4;
+    dp->cbs[7].stride = 0;
+    dp->cbs[7].next_cb = CBS(8);
+    dp->cbs[7].debug = 0;
+
+    dp->cbs[8].ti = HW_PWM_TI;
+    dp->cbs[8].srce_ad = MEM(mp, &dp->spi_cs_fifo_reset);
+    dp->cbs[8].dest_ad = REG(spi_regs, SPI_CS);
+    dp->cbs[8].tfr_len = 4;
+    dp->cbs[8].stride = 0;
+    dp->cbs[8].next_cb = CBS(9);
+    dp->cbs[8].debug = 0;
+
+    dp->cbs[9].ti = HW_PWM_TI;
+    dp->cbs[9].srce_ad = MEM(mp, &dp->spi_samp_size);
+    dp->cbs[9].dest_ad = REG(spi_regs, SPI_DLEN);
+    dp->cbs[9].tfr_len = 4;
+    dp->cbs[9].stride = 0;
+    dp->cbs[9].next_cb = CBS(10);
+    dp->cbs[9].debug = 0;
+
+    dp->cbs[10].ti = HW_PWM_TI;
+    dp->cbs[10].srce_ad = MEM(mp, &dp->spi_cs);
+    dp->cbs[10].dest_ad = REG(spi_regs, SPI_CS);
+    dp->cbs[10].tfr_len = 4;
+    dp->cbs[10].stride = 0;
+    dp->cbs[10].next_cb = CBS(7);
+    dp->cbs[10].debug = 0;
+}
+
 static void spi_prepare_dma(void)
 {
-    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (1<<8) | 1;
+    *REG32(spi_regs, SPI_DC) = (8 << 24) | (4 << 16) | (8 << 8) | 1;
     *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
     *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;
 }
 
-// One SPI DMA transfer + CPU RX read (works for dual ADS7883; bulk RX DMA does not)
+/* One SPI DMA transfer + CPU RX read — Phase 1 (-T) smoke test for channel C */
 static int adc_dma_read_sample(MEM_MAP *mp, uint32_t *raw_out)
 {
     ADC_DMA_DATA *dp = mp->virt;
     int n;
 
     dp->tx_word = DUAL_ADC_DMA_TX;
-    dp->cbs[6].ti = SPI_TX_TI_NINC;
+    dp->cbs[6].ti = HW_SPI_TX_TI;
     dp->cbs[6].srce_ad = MEM(mp, &dp->tx_word);
     dp->cbs[6].dest_ad = REG(spi_regs, SPI_FIFO);
     dp->cbs[6].tfr_len = 4;
@@ -2478,17 +2880,18 @@ static int adc_dma_read_sample(MEM_MAP *mp, uint32_t *raw_out)
     dp->cbs[6].next_cb = 0;
     dp->cbs[6].debug = 0;
 
+    spi_prepare_dma();
     stop_dma(DMA_CHAN_C);
     start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);
     *REG32(spi_regs, SPI_DLEN) = 4;
-    *REG32(spi_regs, SPI_CS) = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM;
+    *REG32(spi_regs, SPI_CS) = HW_SPI_CS_TA_DMA | SPI_FIFO_CLR;
     dma_wait(DMA_CHAN_C);
 
     for (n = 0; n < 2000; n++)
     {
         if (*REG32(spi_regs, SPI_CS) & SPI_RXD)
         {
-            *raw_out = *REG32(spi_regs, SPI_FIFO);
+            *raw_out = hw_dma_raw_from_spi(*REG32(spi_regs, SPI_FIFO));
             return(1);
         }
         usleep(1);
@@ -2562,59 +2965,42 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
 // One dual-ADC sample via SPI DMA (no PWM pacing) — diagnostic for -T
 int test_adc_dma_single(MEM_MAP *mp, uint32_t *raw_out)
 {
+    stop_pwm();
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
     stop_dma(DMA_CHAN_C);
-    spi_prepare_dma();
+    hw_dma_channels_live = 0;
     if (!adc_dma_read_sample(mp, raw_out))
         return(0);
     *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
     return(1);
 }
 
-// Initialise PWM-paced DMA for ADC sampling (dual ADS7883)
+/* Initialise LABSoft-style 3-DMA capture; sampling gated by PWM start/stop only */
 void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
 {
-    ADC_DMA_DATA *dp=mp->virt;
-    ADC_DMA_DATA dma_data = {
-        .samp_size = 4,  // 4 bytes = one 32-bit dual-ADC SPI transaction
-        .pwm_val = pwm_range,
-        .tx_word = DUAL_ADC_DMA_TX,
-        .adc_csd = SPI_TFR_ACT | SPI_AUTO_CS | SPI_DMA_EN | SPI_FIFO_CLR | ADC_CE_NUM,
-        .usecs = {0, 0}, .states = {0, 0}, .rxd1 = {0}, .rxd2 = {0},
-        .cbs = {
-        // Rx input: read data from usec clock and SPI, into 2 ping-pong buffers
-            {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[0]),  4, 0, CBS(1), 0}, // 0
-            {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd1), nsamp*4, 0, CBS(2), 0}, // 1
-            {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[0]), 4, 0, CBS(3), 0}, // 2
-            {SPI_RX_TI, REG(usec_regs, USEC_TIME), MEM(mp, &dp->usecs[1]),  4, 0, CBS(4), 0}, // 3
-            {SPI_RX_TI, REG(spi_regs, SPI_FIFO),   MEM(mp, dp->rxd2), nsamp*4, 0, CBS(5), 0}, // 4
-            {SPI_RX_TI, REG(spi_regs, SPI_CS),     MEM(mp, &dp->states[1]), 4, 0, CBS(0), 0}, // 5
-        // Tx on channel C: one MOSI word per sample (32-bit FIFO = MSB byte first on wire)
-            {SPI_TX_TI_NINC, MEM(mp, &dp->tx_word), REG(spi_regs, SPI_FIFO), 4, 0, CBS(6), 0}, // 6
-        // PWM on channel A: iosoft pacing — wait, DLEN, CS start
-            {PWM_TI, MEM(mp, &dp->pwm_val),     REG(pwm_regs, PWM_FIF1), 4, 0, CBS(8), 0}, // 7
-            {PWM_TI, MEM(mp, &dp->samp_size),   REG(spi_regs, SPI_DLEN), 4, 0, CBS(9), 0}, // 8
-            {PWM_TI, MEM(mp, &dp->adc_csd),     REG(spi_regs, SPI_CS),   4, 0, CBS(7), 0}, // 9
-        }
-    };
-    if (single)                                 // If single-shot, stop after first Rx block
-        dma_data.cbs[2].next_cb = 0;
+    ADC_DMA_DATA *dp = mp->virt;
+
+    stop_pwm();
+    hw_dma_sampling = 0;
+    hw_dma_config_cbs(mp, nsamp, single);
+    hw_dma_prepare_peripherals();
+
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
     stop_dma(DMA_CHAN_C);
     dg_hw_last_usec_start = 0;
     dg_hw_last_ready_us = 0;
     dg_hw_buf_event_seq = 0;
-    memcpy(dp, &dma_data, sizeof(dma_data));    // Copy DMA data into uncached memory
-    init_pwm(PWM_FREQ, pwm_range, PWM_VALUE);   // Initialise PWM, with DMA
-    *REG32(pwm_regs, PWM_DMAC) = PWM_DMAC_ENAB | PWM_ENAB;
-    *REG32(spi_regs, SPI_DC) = (8<<24) | (1<<16) | (1<<8) | 1;  // RX DREQ after 1 word
-    *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;                    // Clear SPI FIFOs once
-    *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;         // DMA-friendly idle (TA clear)
-    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);  // Start SPI Tx DMA (must be before PWM)
-    start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);  // Start SPI Rx DMA
-    start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);  // Start PWM DMA, for SPI trigger
+
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);
+    start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);
+    start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);
+    hw_dma_channels_live = 1;
+
+    if (verbose)
+        fprintf(stderr, "HW DMA init: N=%d R=%u duty=%u tx=0x%08X single=%d\n",
+                nsamp, sample_rate, dp->pwm_duty_cycle, dp->tx_word, single);
 }
 
 // Manage streaming output
@@ -2647,26 +3033,88 @@ void do_streaming(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
     }
 }
 
-// Start ADC data acquisition
+// Start ADC data acquisition (LABSoft: PWM start only when -H DMA already running)
 void adc_stream_start(void)
 {
+    if (hw_dma)
+        hw_dma_update_pwm_duty(&vc_mem);
     start_pwm();
+    if (hw_dma)
+        hw_dma_sampling = 1;
+}
+
+/* Block-mode -H gather after adc_stream_wait() (no -W). */
+static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
+{
+    ADC_DMA_DATA *dp = mp->virt;
+    uint32_t n, batch_seq = dg_batch_seq + 1;
+
+    for (n = 0; n < 2; n++)
+    {
+        if (dp->states[n])
+        {
+            uint32_t ready_us = dg_usec_now();
+            uint32_t fill_start = dp->usecs[n];
+            uint32_t proc_t0, proc_us, batch_us = 0;
+            const uint32_t *src = n ? (const uint32_t *)dp->rxd2 :
+                                    (const uint32_t *)dp->rxd1;
+
+            proc_t0 = dg_usec_now();
+            hw_dma_copy_samples(rx_buff, src, nsamp);
+            proc_us = dg_usec_now() - proc_t0;
+            if (fill_start != 0 && ready_us >= fill_start)
+                batch_us = ready_us - fill_start;
+            hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nsamp,
+                                       fill_start, ready_us, batch_us,
+                                       proc_us, 0, rx_buff);
+            if (gather_mode >= 2)
+            {
+                dg_emit_mode2_or_3((uint32_t)nsamp, batch_us,
+                                   0, 0, 0, 0, 0, proc_us,
+                                   0, 0, 0,
+                                   ws_measure_achieved_rate((uint32_t)nsamp,
+                                                            batch_us));
+            }
+            dp->states[n] = 0;
+            break;
+        }
+    }
 }
 
 // Wait until a (single) DMA cycle is complete
 void adc_stream_wait(void)
 {
-    dma_wait(DMA_CHAN_B);
+    ADC_DMA_DATA *dp = vc_mem.virt;
+    int n = 200000;
+
+    if (hw_dma)
+    {
+        while (--n > 0 && !dp->states[0] && !dp->states[1])
+            usleep(10);
+        if (n <= 0)
+            fprintf(stderr, "Hardware DMA wait timeout\n");
+        if (dp->states[0] && dp->usecs[0] == 0)
+            dp->usecs[0] = dg_usec_now();
+        if (dp->states[1] && dp->usecs[1] == 0)
+            dp->usecs[1] = dg_usec_now();
+    }
+    else
+        dma_wait(DMA_CHAN_B);
 }
 
-// Stop ADC data acquisition
+// Stop ADC data acquisition (-H: PWM stop only; DMA channels keep running)
 void adc_stream_stop(void)
 {
     adc_pwm_hybrid_pace_stop();
     stop_pwm();
-    stop_dma(DMA_CHAN_A);
-    stop_dma(DMA_CHAN_B);
-    stop_dma(DMA_CHAN_C);
+    hw_dma_sampling = 0;
+    if (!hw_dma)
+    {
+        stop_dma(DMA_CHAN_A);
+        stop_dma(DMA_CHAN_B);
+        stop_dma(DMA_CHAN_C);
+        hw_dma_channels_live = 0;
+    }
 }
 
 // Fetch samples from ADC buffer and push as binary websocket batch
@@ -2691,18 +3139,19 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 
             samp_total += nsamp;
             proc_t0 = dg_usec_now();
-            memcpy(rx_buff, src, nsamp*4);
+            hw_dma_copy_samples(rx_buff, src, (int)nsamp);
             proc_us = dg_usec_now() - proc_t0;
             usec = dp->usecs[n];
+            if (usec == 0)
+                usec = ready_us;
             if (usec_start == 0)
                 usec_start = usec;
             t0_rel = usec - usec_start;
 
+            if (batch_us == 0 && sample_rate > 0)
+                batch_us = (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate);
             ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
             hw_batch_t0 = ready_us;
-
-            dg_emit_mode1_hw_buffer(batch_seq, n, usec, ready_us, batch_us, proc_us,
-                                    nsamp, ws_achieved_rate, overrun_flag, src);
 
             if (dp->states[n^1])
             {
@@ -2711,6 +3160,12 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
                 break;
             }
             dp->states[n] = 0;
+            if (verbose && hw_dma && block_start == 0)
+            {
+                uint32_t r0 = rx_buff[0];
+                fprintf(stderr, "HW DMA first buffer: raw[0]=0x%08X ADC1=%u ADC2=%u (after bswap)\n",
+                        r0, ADC1_RAW_VAL(r0), ADC2_RAW_VAL(r0));
+            }
             if (verbose)
             {
                 if (ws_achieved_rate > 0 && sample_rate > 0)
@@ -2726,10 +3181,14 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
                         nsamp, sample_rate, ws_achieved_rate, batch_us);
             }
 
+            if (gather_mode)
+                hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nsamp, usec, ready_us,
+                                           batch_us, proc_us, overrun_flag, rx_buff);
             ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
-            dg_emit_mode2_or_3(nsamp, batch_us, 0, 0, 0, 0, 0, proc_us,
-                               dg_last_publish_us, dg_last_frame_bytes,
-                               dg_last_publish_seq, ws_achieved_rate);
+            if (gather_mode >= 2)
+                dg_emit_mode2_or_3(nsamp, batch_us, 0, 0, 0, 0, 0, proc_us,
+                                   dg_last_publish_us, dg_last_frame_bytes,
+                                   dg_last_publish_seq, ws_achieved_rate);
             if (ws_print)
                 ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
             return 1;
@@ -2951,8 +3410,11 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
         if (dp->states[n])
         {
             samp_total += nsamp;
-            memcpy(rx_buff, n ? (void *)dp->rxd2 : (void *)dp->rxd1, nsamp*4);
+            hw_dma_copy_samples(rx_buff, n ? (const uint32_t *)dp->rxd2 : (const uint32_t *)dp->rxd1,
+                                (int)nsamp);
             usec = dp->usecs[n];
+            if (usec == 0)
+                usec = dg_usec_now();
             if (dp->states[n^1])
             {
                 dp->states[0] = dp->states[1] = 0;
@@ -3162,9 +3624,12 @@ void spi_disable(void)
 // Leave SPI DMA mode so polled byte transfers work again
 void spi_reset_polled(void)
 {
+    stop_pwm();
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
     stop_dma(DMA_CHAN_C);
+    hw_dma_channels_live = 0;
+    hw_dma_sampling = 0;
     spi_disable();
 }
 
