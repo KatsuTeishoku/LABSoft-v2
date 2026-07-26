@@ -2,7 +2,7 @@
 
 Copy each LaTeX block into **Insert → Equation** (Alt+=) in Microsoft PowerPoint.
 
-Reference: `rpi_adc_stream_web.c` v0.51, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG1H** (`-H`), **DG2/DG3**.
+Reference: `rpi_adc_stream_web.c` v0.54, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG4H** (`-H`, `-M 4`), **DG1H** (`-H`), **DG2/DG3**.
 
 ---
 
@@ -285,6 +285,47 @@ t_{\mathrm{pace,theory}} \approx 18\,\mu\mathrm{s}
 
 ---
 
+## 5.6 DG4H hardware SPI-DMA per-sample (`-H`, `-M 4`)
+
+One CSV row **per sample** after a ping-pong buffer completes on the **`-H`** path (LABSoft 3-DMA).  
+DMA channel B snapshots **`fill_start_us`** via a **USEC** control block immediately before each RX block.
+
+Gather (WebSocket or offline block):
+
+```bash
+sudo ./rpi_adc_stream_web -W -H -N 100 -R 10000 -M 4 -E dg4h_ws.csv
+sudo ./rpi_adc_stream_web -H -N 100 -R 10000 -M 4 -E dg4h_offline.csv
+```
+
+Filter: `grep '^DG4H,' dg4h.csv`
+
+### Sample-accurate schedule
+
+```latex
+t_{\mathrm{fill,start}} = usecs[n] \quad \text{(DMA USEC CB before RX block)}
+```
+
+```latex
+t_{\mathrm{sample,sched},i} = t_{\mathrm{fill,start}} + i \cdot T_{\mathrm{theory}}
+```
+
+### Per-sample SPI proxy (bulk DMA has no per-word CPU timestamps)
+
+```latex
+t_{\mathrm{spi,amort}} = \min\!\left(t_{\mathrm{spi,theory}},\ \frac{t_{\mathrm{fill}}}{N}\right)
+```
+
+```latex
+t_{\mathrm{fill}} = t_{\mathrm{ready}} - t_{\mathrm{fill,start}}
+```
+
+```latex
+\texttt{actual\_spi\_us} = t_{\mathrm{spi,theory}}, \quad
+\texttt{amort\_spi\_us} = t_{\mathrm{spi,amort}}
+```
+
+---
+
 ## 6. DG1H hardware DMA buffer theory (-H)
 
 One CSV row per ping-pong buffer completion (`rxd1` or `rxd2`).
@@ -309,6 +350,12 @@ t_{\mathrm{theory,fill}} = t_{\mathrm{spi,theory,sum}} = 32N\ \mu\mathrm{s}
 
 ```latex
 t_{\mathrm{fill}} = t_{\mathrm{ready}} - usecs[n]
+\quad \text{where } usecs[n] \text{ is written by DMA USEC CB (see \texttt{fill\_start\_us})}
+```
+
+```latex
+t_{\mathrm{local,latency}} = t_{\mathrm{fill}}
+\quad \text{(\texttt{local\_latency\_us} in DG1H; no WebSocket required)}
 ```
 
 ```latex
@@ -343,8 +390,9 @@ R_{\mathrm{achieved}} = \frac{N \cdot 10^{6}}{t_{\mathrm{batch}}}\ \mathrm{Hz}
 
 | CSV column | Symbol | Meaning |
 |------------|--------|---------|
-| `usec_start` | \(usecs[n]\) | DMA timestamp at buffer start (CB writes USEC) |
+| `fill_start_us` | \(usecs[n]\) | DMA USEC timestamp at start of RX block (CB0/CB3) |
 | `ready_us` | \(t_{\mathrm{ready}}\) | CPU time when `states[n]` observed |
+| `local_latency_us` | \(t_{\mathrm{local,latency}}\) | Same as `fill_us` (capture-only latency) |
 | `fill_us` | \(t_{\mathrm{fill}}\) | DMA B RX buffer fill duration |
 | `handoff_us` | \(t_{\mathrm{handoff}}\) | Time between buffer starts (PWM A proxy) |
 | `pingpong_us` | \(t_{\mathrm{pingpong}}\) | Time between buffer ready events |
@@ -352,6 +400,8 @@ R_{\mathrm{achieved}} = \frac{N \cdot 10^{6}}{t_{\mathrm{batch}}}\ \mathrm{Hz}
 | `proc_us` | \(t_{\mathrm{proc}}\) | `memcpy` to publish buffer |
 | `unpack_us` | \(t_{\mathrm{unpack}}\) | Batch raw → ADC extract loop |
 | `volt_us` | \(t_{\mathrm{volt}}\) | Batch voltage float loop |
+
+**Note:** With `-H -M 1`, companion **DG1** rows use `capture_mode=3` and `actual_spi_us = t_{\mathrm{spi,amort}}` (same amortization as DG4H).
 
 **Note:** DMA channels B and C run concurrently during SPI bulk transfer; `dma_b_us` and `dma_c_us` both report `fill_us` as a combined SPI-DMA window, not independent channel times.
 
@@ -368,6 +418,8 @@ T_{\mathrm{e2e}} \approx t_{\mathrm{fill}} + t_{\mathrm{proc}} + t_{\mathrm{unpa
 ---
 
 ## 9. WebSocket integration timing (DG3 / DG3W, `-M 3`)
+
+**Offline `-H` block capture:** DG2/DG3 batch rows still emit with `capture_us` / `process_us` and DG1H `local_latency_us`; WebSocket columns (`publish_us`, `queue_wait_us`, DG3W client metrics) are zero without `-W`.
 
 ### Measured columns
 
@@ -453,11 +505,17 @@ sudo ./rpi_adc_stream_web -W -N 100 -R 10000 -P -M 1 -E dg1_pwm.csv
 # DG4 per-sample (-P only): DMA-A pace ping-pong + polled SPI breakdown
 sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -P -M 4 -E dg4_pwm.csv
 
+# DG4H per-sample (-H only): hardware SPI-DMA + USEC fill_start
+sudo ./rpi_adc_stream_web -H -N 100 -R 10000 -M 4 -E dg4h.csv
+
 # DG1H buffer events (hardware DMA -H)
 sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -H -M 1 -E dg1h_hw.csv
+
+# Offline batch latency (-H, no -W)
+sudo ./rpi_adc_stream_web -H -N 100 -R 10000 -M 2 -E dg2_offline.csv
 ```
 
-Filter CSV: `grep '^DG1,' file.csv` | `grep '^DG4,' file.csv` | `grep '^DG1H,' file.csv`
+Filter CSV: `grep '^DG1,' file.csv` | `grep '^DG4,' file.csv` | `grep '^DG4H,' file.csv` | `grep '^DG1H,' file.csv`
 
 ```bash
 # WebSocket integration (DG3 + DG3W rows)
