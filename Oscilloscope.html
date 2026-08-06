@@ -118,11 +118,11 @@
             <button type="button">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_1" id="Scaling_Input_1">
-                <option value="x4">x2</option>
-                <option value="x2">x1</option>
-                <option value="x1" selected>x0.5</option>
-                <option value="x0.5">x0.25</option>
                 <option value="x0.25">x0.125</option>
+                <option value="x0.5">x0.25</option>
+                <option value="x1" selected>x0.5</option>
+                <option value="x2">x1</option>
+                <option value="x4">x2</option>
             </select>
 
             <p>Range</p>
@@ -150,11 +150,11 @@
             <button type="button">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_2" id="Scaling_Input_2">
-                <option value="x4">x2</option>
-                <option value="x2">x1</option>
-                <option value="x1" selected>x0.5</option>
-                <option value="x0.5">x0.25</option>
                 <option value="x0.25">x0.125</option>
+                <option value="x0.5">x0.25</option>
+                <option value="x1" selected>x0.5</option>
+                <option value="x2">x1</option>
+                <option value="x4">x2</option>
             </select>
 
             <p>Range</p>
@@ -340,15 +340,15 @@
 
             <div id="Acquisition_Info" class="trigger_buffer_info acquisition_info_panel"></div>
 
-            <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=50"></script>
             <script>
                 window.LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws";
                 window.LABSOFT_VREF = 5.0;
-                window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=2";
+                window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=5";
             </script>
             <script src="wasm_exec.js"></script>
             <script src="wasm-loader.js"></script>
+            <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
+            <script src="Oscilloscope.js?v=64"></script>
 
         </div>
     </div>

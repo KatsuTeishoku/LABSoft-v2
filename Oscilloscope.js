@@ -234,14 +234,79 @@ function getRequestedRateHz() {
   return getSampleRate();
 }
 
+function ratesAgree(a, b, tolerance = 0.02) {
+  if (!(a > 0) || !(b > 0)) {
+    return false;
+  }
+  return Math.abs(a - b) <= Math.max(1, Math.max(a, b) * tolerance);
+}
+
 function getAppliedRateHz() {
-  if (serverMetrics.appliedRate > 0) {
-    return serverMetrics.appliedRate;
+  const requested = getRequestedRateHz();
+  const statusRate = serverMetrics.appliedRate;
+  const packetRate = lastPacketSampleRate;
+
+  // STATUS matches the UI request — prefer it over a stale ADCS header rate.
+  if (statusRate > 0 && ratesAgree(statusRate, requested)) {
+    return statusRate;
   }
-  if (lastPacketSampleRate > 0) {
-    return lastPacketSampleRate;
+
+  if (packetRate > 0) {
+    if (
+      statusRate > 0 &&
+      ratesAgree(statusRate, requested) &&
+      !ratesAgree(packetRate, requested, 0.05)
+    ) {
+      return statusRate;
+    }
+    return packetRate;
   }
-  return 0;
+
+  return statusRate > 0 ? statusRate : 0;
+}
+
+const HIGH_RATE_WINDOW_HZ = 80000;
+let lastKnownCaptureRateHz = 0;
+
+function prefersLiveTrailingWindow() {
+  const applied = getAppliedRateHz();
+  if (applied >= HIGH_RATE_WINDOW_HZ) {
+    return true;
+  }
+  return !isDisplayZoomMode() && applied > 0 && getMaxRateHz() >= HIGH_RATE_WINDOW_HZ;
+}
+
+function getFreeRunWindowStart(maxStartIndex) {
+  if (maxStartIndex <= 0) {
+    return 0;
+  }
+  if (prefersLiveTrailingWindow()) {
+    return maxStartIndex;
+  }
+  return Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
+}
+
+function onCaptureRateChanged(prevRate, newRate) {
+  if (!(newRate > 0)) {
+    return;
+  }
+  const rateJump =
+    prevRate > 0 && Math.abs(newRate - prevRate) > Math.max(1, prevRate * 0.05);
+  const enteredHighRate = newRate >= HIGH_RATE_WINDOW_HZ && prevRate < HIGH_RATE_WINDOW_HZ;
+  if (!rateJump && !enteredHighRate) {
+    return;
+  }
+  resetDisplayZoomState();
+  lastGoodWindowStartIndex = 0;
+  forcedMarkerFraction = null;
+  lastKnownCaptureRateHz = newRate;
+  if (isNoneTriggerMode()) {
+    resetNoneTriggerViewAnchor();
+  } else {
+    resetTriggerState();
+  }
+  syncTimePerDivFromRate();
+  updateGrid();
 }
 
 function getMaxRateHz() {
@@ -261,6 +326,11 @@ function isDisplayZoomMode() {
 function getDisplayRateHz() {
   const requested = getRequestedRateHz();
   if (isDisplayZoomMode()) {
+    return requested;
+  }
+  const maxRate = getMaxRateHz();
+  // Achievable request: keep Time/div and x-axis tied to the slider.
+  if (requested > 0 && maxRate > 0 && requested <= maxRate) {
     return requested;
   }
   const applied = getAppliedRateHz();
@@ -313,6 +383,10 @@ function startDisplayWindowAnimation() {
 
 function getPlotVisibleSpanSeconds() {
   const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
+  if (!isDisplayZoomMode()) {
+    const displayRate = getDisplayRateHz();
+    return displayRate > 0 ? (visibleSamples - 1) / displayRate : 0;
+  }
   if (displayZoomState.animStart > 0) {
     const sampleCount = getAcquisitionSampleCount();
     const animWindowUs = getAnimatedCaptureWindowUs();
@@ -334,12 +408,21 @@ function getEffectiveDisplayRateHz() {
 }
 
 function needsDisplayZoomResample() {
+  if (!isDisplayZoomMode()) {
+    return false;
+  }
   const displayRate = getEffectiveDisplayRateHz();
   const appliedRate = getTriggerSampleRateHz();
   if (!(displayRate > 0) || !(appliedRate > 0)) {
     return false;
   }
   return displayRate > appliedRate * 1.001;
+}
+
+function resetDisplayZoomState() {
+  displayZoomState.animStart = 0;
+  displayZoomState.animFromUs = 0;
+  displayZoomState.animToUs = 0;
 }
 
 function getTriggerFractionInFrame(frame) {
@@ -424,6 +507,30 @@ function applyAcquisitionSettings() {
   window.LABSOFT_SAMPLE_RATE = sampleRate;
   window.LABSOFT_SAMPLE_RATE_LABEL = acquisitionControls.rate ? acquisitionControls.rate.value : "200 kHz";
   window.LABSOFT_DISPLAY_SAMPLES = computeDisplaySampleCount(sampleCount);
+  updateServerSetGlobals();
+}
+
+// Rate/count actually sent on the wire — clamped to hw max/applied so the
+// server does not log repeated SET clamp warnings on every ping.
+function getServerSetRateHz() {
+  const requested = getSampleRate();
+  if (!(requested > 0)) {
+    return 0;
+  }
+  const maxRate = getMaxRateHz();
+  const applied = getAppliedRateHz();
+  if (maxRate > 0 && requested > maxRate) {
+    return maxRate;
+  }
+  if (applied > 0 && requested > applied * 1.02) {
+    return applied;
+  }
+  return requested;
+}
+
+function updateServerSetGlobals() {
+  window.LABSOFT_SET_RATE = getServerSetRateHz();
+  window.LABSOFT_SET_COUNT = getAcquisitionSampleCount();
 }
 
 // Push the current Samples / Sampling Rate to the device live (no page reload).
@@ -432,8 +539,13 @@ function applyAcquisitionSettings() {
 let lastStreamAppliedRate = 0;
 let lastStreamAppliedCount = 0;
 
+function markUserAcquisitionDirty() {
+  userAcquisitionDirty = true;
+}
+
 function applyStreamAcquisition() {
-  const rate = getSampleRate();
+  updateServerSetGlobals();
+  const rate = getServerSetRateHz();
   const count = getAcquisitionSampleCount();
   const countChanged = lastStreamAppliedCount > 0 && count !== lastStreamAppliedCount;
   lastStreamAppliedRate = rate;
@@ -518,6 +630,7 @@ function startAcquisitionStream() {
   runState.singleArmed = false;
   runState.lastRunningSampleRate = getSampleRate();
   updateRunButtonUi();
+  markUserAcquisitionDirty();
   scheduleStreamApply();
   if (!isStreamStopped()) {
     const mode = triggerControls.mode ? triggerControls.mode.value : "None";
@@ -727,6 +840,68 @@ const connectionState = {
   attempt: 0
 };
 
+let serverStatusSynced = false;
+let userAcquisitionDirty = false;
+let lastIngestSeq = 0;
+let lastDecodeUs = 0;
+let lastRenderUs = 0;
+let lastMetricsSeq = 0;
+
+function syncAcquisitionUiFromServerStatus() {
+  const rate = serverMetrics.appliedRate;
+  const count = serverMetrics.appliedCount;
+  if (!(rate > 0) || !(count > 0)) {
+    return;
+  }
+
+  window.LABSOFT_SAMPLE_RATE = rate;
+  window.LABSOFT_SAMPLE_COUNT = count;
+  window.LABSOFT_SAMPLE_RATE_LABEL = formatSamplingRate(rate);
+  window.LABSOFT_DISPLAY_SAMPLES = computeDisplaySampleCount(count);
+
+  if (acquisitionControls.rate) {
+    acquisitionControls.rate.value = formatSamplingRate(rate);
+  }
+  if (acquisitionControls.samples) {
+    acquisitionControls.samples.value = String(count);
+  }
+
+  lastStreamAppliedRate = rate;
+  lastStreamAppliedCount = count;
+  syncTimePerDivFromRate();
+  updateGrid();
+}
+
+function readAdctSeqFromFrame(frameView, byteLength) {
+  if (byteLength < 16) {
+    return 0;
+  }
+  const packetCount = frameView.getUint32(8, false);
+  const trailerOff = 16 + packetCount * 4;
+  if (byteLength < trailerOff + 8) {
+    return 0;
+  }
+  if (frameView.getUint32(trailerOff, false) !== 0x41444354) {
+    return 0;
+  }
+  return frameView.getUint32(trailerOff + 4, false);
+}
+
+function reportClientMetrics(decodeUs, renderUs, seq) {
+  if (typeof window.LABSOFT_sendMetrics !== "function") {
+    return;
+  }
+  try {
+    window.LABSOFT_sendMetrics(
+      Math.max(0, Math.round(decodeUs)),
+      Math.max(0, Math.round(renderUs)),
+      Math.max(0, Math.round(seq))
+    );
+  } catch {
+    // Ignore transient send failures.
+  }
+}
+
 function serverModeFromFlags(flags) {
   return flags & 0x2 ? "DMA" : "single";
 }
@@ -735,8 +910,20 @@ function setLiveVrefFromMilliVolts(vrefMv) {
   if (!(vrefMv > 0)) {
     return;
   }
+  const prevVref = liveVrefVolts;
   liveVrefVolts = vrefMv / 1000;
   adcToVolts = liveVrefVolts / 4096.0;
+  if (!Number.isFinite(window.LABSOFT_DC_OFFSET)) {
+    dcOffsetVolts = liveVrefVolts / 2;
+  }
+  if (Math.abs(prevVref - liveVrefVolts) > 1e-9) {
+    if (typeof refreshConfig === "function") {
+      refreshConfig();
+    }
+    if (typeof refreshDisplayFromLastFrame === "function") {
+      refreshDisplayFromLastFrame();
+    }
+  }
 }
 
 function formatRttMs(rttMs, live) {
@@ -776,6 +963,7 @@ function ingestServerStatus(status) {
   markConnectionAlive("Connected");
   const prevAppliedRate = serverMetrics.appliedRate;
   const prevMaxRate = serverMetrics.maxRate;
+  const wasDisplayZoom = isDisplayZoomMode();
   serverMetrics.appliedRate = status.appliedRate || 0;
   serverMetrics.appliedCount = status.appliedCount || 0;
   serverMetrics.flags = status.flags || 0;
@@ -794,18 +982,59 @@ function ingestServerStatus(status) {
       typeof performance !== "undefined" ? performance.now() : Date.now();
   }
   setLiveVrefFromMilliVolts(serverMetrics.vrefMv);
+  onCaptureRateChanged(prevAppliedRate, serverMetrics.appliedRate);
+  const firstSync =
+    !serverStatusSynced && serverMetrics.appliedRate > 0 && serverMetrics.appliedCount > 0;
+  if (firstSync) {
+    if (!userAcquisitionDirty) {
+      syncAcquisitionUiFromServerStatus();
+    } else {
+      applyAcquisitionSettings();
+    }
+    serverStatusSynced = true;
+    if (typeof window.LABSOFT_ackServerSync === "function") {
+      try {
+        window.LABSOFT_ackServerSync();
+      } catch {
+        // Ping loop will start on next successful call.
+      }
+    }
+    const requestedRate = getSampleRate();
+    const requestedCount = getAcquisitionSampleCount();
+    const needsSet =
+      userAcquisitionDirty ||
+      requestedRate !== serverMetrics.appliedRate ||
+      requestedCount !== serverMetrics.appliedCount;
+    if (needsSet) {
+      applyStreamAcquisition();
+    }
+  }
   if (prevMaxRate !== serverMetrics.maxRate && serverMetrics.maxRate > 0) {
+    resetDisplayZoomState();
+    syncTimePerDivFromRate();
     startDisplayWindowAnimation();
     updateGrid();
-    refreshPlotRender();
+    refreshDisplayFromLastFrame();
+  } else if (
+    wasDisplayZoom &&
+    !isDisplayZoomMode()
+  ) {
+    resetDisplayZoomState();
+    syncTimePerDivFromRate();
+    startDisplayWindowAnimation();
+    updateGrid();
+    refreshDisplayFromLastFrame();
   } else if (
     !isDisplayZoomMode() &&
     serverMetrics.appliedRate > 0 &&
     prevAppliedRate !== serverMetrics.appliedRate
   ) {
+    resetDisplayZoomState();
+    syncTimePerDivFromRate();
     updateGrid();
     refreshDisplayFromLastFrame();
   }
+  updateServerSetGlobals();
   updateAcquisitionInfo();
 }
 
@@ -886,12 +1115,15 @@ function markConnectionAlive(detail) {
 
 function formatConnectionStatus() {
   if (connectionState.connected) {
+    if (!serverStatusSynced) {
+      return connectionState.detail || "Connected (syncing)";
+    }
     return "Online";
   }
   if (connectionState.detail) {
     return connectionState.detail;
   }
-  return connectionState.attempt > 0 ? `Reconnecting (${connectionState.attempt})` : "Offline";
+  return connectionState.attempt > 0 ? `Reconnecting (${connectionState.attempt})` : "Waiting for server";
 }
 
 function restoreTriggerStatusAfterConnect() {
@@ -908,16 +1140,21 @@ function restoreTriggerStatusAfterConnect() {
 }
 
 function markConnectionLost() {
+  serverStatusSynced = false;
+  userAcquisitionDirty = false;
   serverMetrics.pingLive = false;
   serverMetrics.rttMs = 0;
   ingestFpsValue = 0;
   ingestFpsCount = 0;
   ingestFpsLastSampleTime = 0;
+  lastIngestSeq = 0;
 }
 
 function resumeOscilloscopeAfterReconnect() {
   runState.resumeStreamOnConnect = false;
   runState.running = true;
+  serverStatusSynced = true;
+  markUserAcquisitionDirty();
 
   if (isStreamStopped() && acquisitionControls.rate && runState.lastRunningRateLabel) {
     acquisitionControls.rate.value = runState.lastRunningRateLabel;
@@ -937,7 +1174,7 @@ function resumeOscilloscopeAfterReconnect() {
 
   if (typeof window.LABSOFT_setAcquisition === "function") {
     try {
-      window.LABSOFT_setAcquisition(getSampleRate(), getAcquisitionSampleCount());
+      window.LABSOFT_setAcquisition(getServerSetRateHz(), getAcquisitionSampleCount());
     } catch (err) {
       // WASM onopen also resumes streaming when the socket comes back.
     }
@@ -955,7 +1192,7 @@ function ingestConnectionStatus(status, detail, attempt) {
   connectionState.detail = parsed.detail;
   connectionState.attempt = parsed.attempt;
   if (connectionState.connected) {
-    if (runState.resumeStreamOnConnect || (runState.running && !isStreamStopped())) {
+    if (runState.resumeStreamOnConnect) {
       resumeOscilloscopeAfterReconnect();
     } else {
       restoreTriggerStatusAfterConnect();
@@ -993,10 +1230,12 @@ function updateAcquisitionInfo() {
   const maxDisplay = getMaxDisplaySampleCount();
   const headroom = Math.max(0, sampleCount - maxDisplay);
   const captureSeconds = appliedRate > 0 ? sampleCount / appliedRate : 0;
-  const displayWindowSeconds = getAnimatedCaptureWindowUs() / 1e6;
   const visibleWindowSeconds = displayRate > 0 ? (effectiveDisplay - 1) / displayRate : 0;
   const effectiveTimePerDiv = visibleWindowSeconds / horizontalDivisions;
   const displayZoom = isDisplayZoomMode();
+  const targetIngestFps = appliedRate > 0 && sampleCount > 0 ? appliedRate / sampleCount : 0;
+  const liveCeilingKhz =
+    ingestFpsValue > 0 && sampleCount > 0 ? (ingestFpsValue * sampleCount) / 1000 : 0;
   let captureRateText;
   if (displayZoom) {
     captureRateText =
@@ -1012,17 +1251,36 @@ function updateAcquisitionInfo() {
   }
   const dropsText = String(Math.max(serverMetrics.drops, packetMetrics.drops));
   const overrunsText = String(Math.max(serverMetrics.overruns, packetMetrics.overruns));
+  const seqText = String(packetMetrics.seq || serverMetrics.seq || 0);
+  let lagSuffix = "";
+  if (targetIngestFps > 0 && ingestFpsValue > 0 && ingestFpsValue < targetIngestFps * 0.5) {
+    lagSuffix =
+      `   |   Client lagging (~${liveCeilingKhz.toFixed(1)} kHz live); consider lower rate or smaller N`;
+  }
+  if (targetIngestFps > 0 && ingestFpsValue > 0) {
+    lagSuffix += `   |   Target ingest: ${formatFpsValue(targetIngestFps)} fps`;
+  }
 
   acquisitionInfo.textContent =
     `Server: ${formatConnectionStatus()}` +
-    `   |   Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(displayZoom ? displayWindowSeconds : captureSeconds)}` +
+    `   |   Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(captureSeconds)}` +
     `   |   Display window: ${effectiveDisplay} samples (${formatDuration(visibleWindowSeconds)}, ${formatTimePerDiv(effectiveTimePerDiv)})` +
     `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
     `   |   Ingest: ${formatFpsValue(ingestFpsValue)} fps` +
     `   |   Display: ${formatFpsValue(displayFpsValue)} fps` +
+    `   |   Seq: ${seqText}` +
     `   |   Drops: ${dropsText}` +
     `   |   Overruns: ${overrunsText}` +
-    `   |   Ping: ${formatRttMs(serverMetrics.rttMs, serverMetrics.pingLive)}`;
+    `   |   Ping: ${formatRttMs(serverMetrics.rttMs, serverMetrics.pingLive)}` +
+    `   |   Vref: ${formatVrefVolts()}` +
+    lagSuffix;
+}
+
+function formatVrefVolts() {
+  if (liveVrefVolts > 0) {
+    return `${formatNumber(liveVrefVolts)} V (server)`;
+  }
+  return "--";
 }
 
 applyAcquisitionSettings();
@@ -1036,13 +1294,24 @@ if (!window.LABSOFT_SAMPLE_COUNT) {
   window.LABSOFT_SAMPLE_COUNT = acquisitionSampleCount;
 }
 let liveVrefVolts = window.LABSOFT_VREF || 5.0;
+// 10 major divisions => 11 horizontal voltage grid lines (incl. center).
 const verticalDivisions = 10;
 const TRIGGER_LEVEL_MIN = -25;
 const TRIGGER_LEVEL_MAX = 25;
 const TRIGGER_LEVEL_STEP = 0.1;
-const dcOffsetVolts = window.LABSOFT_DC_OFFSET || 2.5;
+let dcOffsetVolts = Number.isFinite(window.LABSOFT_DC_OFFSET)
+  ? window.LABSOFT_DC_OFFSET
+  : liveVrefVolts / 2;
 const horizontalDivisions = 10;
 let adcToVolts = liveVrefVolts / 4096.0;
+
+function rawAdcVoltsFrom12(adc12) {
+  return adc12 * adcToVolts;
+}
+
+function physicalVolts(rawAdcVolts) {
+  return rawAdcVolts - dcOffsetVolts;
+}
 const wglp = new WebglPlotBundle.WebglPlot(canvas);
 const gridMajorColor = "rgba(190, 194, 200, 0.32)";
 const gridMinorTickColor = "rgba(190, 194, 200, 0.42)";
@@ -1268,7 +1537,12 @@ function rateForTimePerDiv(seconds) {
   if (!(span > 0) || displayCount < 2) {
     return 0;
   }
-  return Math.min(MAX_SAMPLE_RATE, Math.max(0, Math.round((displayCount - 1) / span)));
+  let rate = Math.round((displayCount - 1) / span);
+  const maxRate = getMaxRateHz();
+  if (maxRate > 0) {
+    rate = Math.min(rate, maxRate);
+  }
+  return Math.min(MAX_SAMPLE_RATE, Math.max(0, rate));
 }
 
 let linkedStreamTimer = null;
@@ -1287,6 +1561,7 @@ function syncTimePerDivFromRate() {
 }
 
 function onSamplingRateCommitted() {
+  markUserAcquisitionDirty();
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
   startDisplayWindowAnimation();
@@ -1458,10 +1733,8 @@ function updateTriggerSliderRange() {
 
 function unpackSampleVolts(frameView, index, useCh2) {
   const raw = frameView.getUint32(16 + index * 4, false);
-  if (useCh2) {
-    return (((raw & 0xFFFF) >> 2) & 0x0FFF) * adcToVolts;
-  }
-  return ((raw >> 18) & 0x0FFF) * adcToVolts;
+  const adc12 = useCh2 ? (((raw & 0xFFFF) >> 2) & 0x0FFF) : ((raw >> 18) & 0x0FFF);
+  return physicalVolts(rawAdcVoltsFrom12(adc12));
 }
 
 function detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed) {
@@ -1549,10 +1822,10 @@ function findTriggerIndexFromPacket(frameView, sourceLength, acceptStart, accept
   const armed = { rising: false, falling: false };
 
   const scanEnd = Math.min(sourceLength, acceptEnd + 1);
-  let previousSample = toDisplayedVolts(unpackSampleVolts(frameView, 0, useCh2), sourceConfig);
+  let previousSample = unpackSampleVolts(frameView, 0, useCh2);
 
   for (let i = 1; i < scanEnd; i++) {
-    const sample = toDisplayedVolts(unpackSampleVolts(frameView, i, useCh2), sourceConfig);
+    const sample = unpackSampleVolts(frameView, i, useCh2);
 
     const crossing = detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed);
     if (crossing.found) {
@@ -1584,6 +1857,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   if (!arrayBuffer) {
     return;
   }
+  const decodeStart = typeof performance !== "undefined" ? performance.now() : Date.now();
   // Sampling rate 0 (or 0 samples) means "stopped": freeze on the last frame
   // and ignore any straggler packets that arrive before the device halts.
   if (isStreamStopped()) {
@@ -1597,10 +1871,23 @@ function ingestWebSocketFrame(arrayBuffer) {
   if (frameView.getUint32(0, false) !== 0x41444353) {
     return;
   }
+
+  const adctSeq = readAdctSeqFromFrame(frameView, frameView.byteLength);
+  if (adctSeq > 0 && adctSeq === lastIngestSeq) {
+    return;
+  }
+  if (adctSeq > 0) {
+    lastIngestSeq = adctSeq;
+    lastMetricsSeq = adctSeq;
+  }
+
   markConnectionAlive("Connected");
 
   const packetSampleRate = frameView.getUint32(4, false);
   if (packetSampleRate > 0) {
+    if (packetSampleRate !== lastPacketSampleRate) {
+      onCaptureRateChanged(lastPacketSampleRate, packetSampleRate);
+    }
     lastPacketSampleRate = packetSampleRate;
   }
 
@@ -1637,7 +1924,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   const acceptEnd = Math.max(acceptStart, sourceLength - 1 - postTriggerSamples);
 
   // startIndexFloat is the (possibly fractional) first sample of the window.
-  let startIndexFloat = maxStartIndex > 0 ? Math.min(preTriggerSamples, maxStartIndex) : 0;
+  let startIndexFloat = getFreeRunWindowStart(maxStartIndex);
   let triggerIndex = preTriggerSamples;
   let triggered = false;
 
@@ -1690,12 +1977,16 @@ function ingestWebSocketFrame(arrayBuffer) {
       triggerIndex = Number.isFinite(triggerState.lastTriggerIndex)
         ? triggerState.lastTriggerIndex
         : preTriggerSamples;
-      startIndexFloat = Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
+      startIndexFloat = prefersLiveTrailingWindow()
+        ? maxStartIndex
+        : Number.isFinite(lastGoodWindowStartIndex)
+          ? lastGoodWindowStartIndex
+          : 0;
       setTriggerStatus(mode === "Auto" ? "Waiting (Auto)" : "Waiting");
     } else {
-      // Auto free-run / forced release: reuse the last good window so the
-      // untriggered display doesn't snap back to the start of the buffer.
-      startIndexFloat = Number.isFinite(lastGoodWindowStartIndex) ? lastGoodWindowStartIndex : 0;
+      // Auto free-run / forced release: at high capture rates keep the trailing
+      // window so live DMA batches plot coherently instead of freezing at index 0.
+      startIndexFloat = getFreeRunWindowStart(maxStartIndex);
       triggerIndex = startIndexFloat + preTriggerSamples;
       triggerState.lastTriggerIndex = triggerIndex;
       triggerState.waitingForTrigger = mode !== "None";
@@ -1725,7 +2016,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   lastSubSampleOffset = subSampleOffset;
   sampleOffset = hOffsetSamples;
   syncHorizontalOffsetFromAchievedPlacement(preTriggerSamples, triggerIndex, startIndexFloat, effectiveRender);
-  if (triggered || mode === "None") {
+  if (triggered || mode === "None" || prefersLiveTrailingWindow()) {
     lastGoodWindowStartIndex = Math.min(Math.max(0, startIndexFloat), maxStartIndex);
   }
 
@@ -1736,8 +2027,8 @@ function ingestWebSocketFrame(arrayBuffer) {
     const raw = frameView.getUint32(baseOffset + i * 4, false);
     const adc1 = (raw >> 18) & 0x0FFF;
     const adc2 = ((raw & 0xFFFF) >> 2) & 0x0FFF;
-    nextFrameBuffer.ch1[i] = adc1 * adcToVolts;
-    nextFrameBuffer.ch2[i] = adc2 * adcToVolts;
+    nextFrameBuffer.ch1[i] = physicalVolts(rawAdcVoltsFrom12(adc1));
+    nextFrameBuffer.ch2[i] = physicalVolts(rawAdcVoltsFrom12(adc2));
   }
 
   nextFrameBuffer.length = effectiveRender;
@@ -1748,6 +2039,7 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
+  lastDecodeUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - decodeStart) * 1000;
   recordIngestFps();
   updateTriggerOverlay();
   updateAxisLabels();
@@ -1933,10 +2225,28 @@ function interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, 
   return Math.max(previousIndex, Math.min(currentIndex, interpolated));
 }
 
-function toDisplayedVolts(sampleVolts, cfg) {
-  const scale = cfg && Number.isFinite(cfg.scale) ? cfg.scale : 1;
+// Map physical input volts to WebGL Y (-1..+1). Range (V/div) sets the graticule;
+// Scaling multiplies trace amplitude; Vertical Offset pans the trace.
+function voltsToY(physicalV, cfg) {
+  const scale = cfg && Number.isFinite(cfg.scale) && cfg.scale > 0 ? cfg.scale : 1;
   const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
-  return sampleVolts * scale + offset;
+  const vPerDiv = cfg && Number.isFinite(cfg.vPerDiv) && cfg.vPerDiv > 0 ? cfg.vPerDiv : 1;
+  const halfRange = vPerDiv * (verticalDivisions / 2);
+  if (halfRange <= 0) {
+    return 0;
+  }
+  const y = (physicalV * scale + offset) / halfRange;
+  return Math.max(-1, Math.min(1, y));
+}
+
+function yToVolts(normalizedY, cfg) {
+  const scale = cfg && Number.isFinite(cfg.scale) && cfg.scale > 0 ? cfg.scale : 1;
+  const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
+  const halfRange = getVisibleVoltageSpan(cfg);
+  if (halfRange <= 0 || scale <= 0) {
+    return 0;
+  }
+  return (normalizedY * halfRange - offset) / scale;
 }
 
 function updateTriggerOverlay() {
@@ -1946,8 +2256,7 @@ function updateTriggerOverlay() {
   const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
   const triggerLevel = getTriggerLevelVolts();
   const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
-  const visibleSpan = getVisibleVoltageSpan(sourceConfig);
-  const normalized = visibleSpan > 0 ? triggerLevel / visibleSpan : 0;
+  const normalized = voltsToY(triggerLevel, sourceConfig);
   const percentTop = ((1 - normalized) / 2) * 100;
   const mode = triggerControls.mode ? triggerControls.mode.value : "None";
   const fraction = getTriggerPositionFraction();
@@ -1987,22 +2296,12 @@ function updateTriggerOverlay() {
   syncNoneTriggerUi();
 }
 
-function voltsToY(v, cfg) {
-  const scaled = v * cfg.scale;
-  const centered = scaled + cfg.offset;
-  const halfRange = cfg.vPerDiv * (verticalDivisions / 2);
-  if (halfRange <= 0) {
-    return 0;
-  }
-  const y = centered / halfRange;
-  return Math.max(-1, Math.min(1, y));
-}
-
+// Scaling option value is the trace multiplier (x0.25 … x4).
 function parseScale(value) {
   if (!value) {
     return 1;
   }
-  const numeric = parseFloat(value.replace("x", ""));
+  const numeric = parseFloat(String(value).trim().replace("x", ""));
   return Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
 }
 
@@ -2041,7 +2340,7 @@ function updateChannelConfig(cfg, controls, fallbackVPerDiv) {
   }
   cfg.scale = parseScale(controls.scale.value);
   cfg.vPerDiv = parseVolts(controls.range.value) || fallbackVPerDiv;
-  cfg.offset = parseVolts(controls.offset.value) - dcOffsetVolts * cfg.scale;
+  cfg.offset = parseVolts(controls.offset.value);
 }
 
 function parseTimePerDiv(value) {
@@ -2232,13 +2531,10 @@ function updateGridLines() {
 
 function gridLineInputVolts(cfg, divisionIndex) {
   const vPerDiv = cfg && Number.isFinite(cfg.vPerDiv) && cfg.vPerDiv > 0 ? cfg.vPerDiv : 1;
+  const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
   const halfRange = vPerDiv * (verticalDivisions / 2);
   const yNorm = 1 - (2 * divisionIndex) / verticalDivisions;
-  const scale = cfg && Number.isFinite(cfg.scale) && cfg.scale > 0 ? cfg.scale : 1;
-  const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
-  // cfg.offset already includes -(dcOffsetVolts * scale) for ADS7883 midpoint bias;
-  // subtract dcOffsetVolts so labels read compensated physical voltage (0 V at ~2.5 V ADC).
-  return (yNorm * halfRange - offset) / scale - dcOffsetVolts;
+  return yNorm * halfRange - offset;
 }
 
 function updateAxisLabels() {
@@ -2603,6 +2899,7 @@ function setupScopeField(input, onCommit, fieldOptions) {
 // Time/Division scrolls/types just like Sampling Rate: it rescales the sampling
 // rate (span = displaySamples / rate) and pushes the new rate to the device.
 setupScopeField(timePerDivControl, function () {
+  markUserAcquisitionDirty();
   syncRateFromTimePerDiv();
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
@@ -2626,6 +2923,7 @@ setupScopeField(hOffsetControl, function () {
   refreshDisplayFromLastFrame();
 });
 setupScopeField(acquisitionControls.samples, function () {
+  markUserAcquisitionDirty();
   applyAcquisitionSettings();
   syncTimePerDivFromRate();
   startDisplayWindowAnimation();
@@ -2753,10 +3051,8 @@ function measureAtPlotFraction(fraction) {
     return { ch1V: NaN, ch2V: NaN, timeSeconds: NaN };
   }
   const plotIndex = f * Math.max(1, plotPointCount - 1);
-  const rawCh1 = interpolateSampleArray(lastRenderedCh1, plotIndex);
-  const rawCh2 = interpolateSampleArray(lastRenderedCh2, plotIndex);
-  const ch1V = toDisplayedVolts(rawCh1, channelConfig.ch1);
-  const ch2V = toDisplayedVolts(rawCh2, channelConfig.ch2);
+  const ch1V = interpolateSampleArray(lastRenderedCh1, plotIndex);
+  const ch2V = interpolateSampleArray(lastRenderedCh2, plotIndex);
 
   const visibleSamples = Math.max(2, lastVisibleSampleCount || getVisibleSampleCount());
   const actualSpanSeconds = getPlotVisibleSpanSeconds();
@@ -2869,8 +3165,7 @@ if (triggerControls.marker && plotArea) {
     const normalized = 1 - 2 * fraction;
     const source = triggerControls.source ? triggerControls.source.value : "Ch. 1";
     const sourceConfig = source === "Ch. 2" ? channelConfig.ch2 : channelConfig.ch1;
-    const visibleSpan = getVisibleVoltageSpan(sourceConfig);
-    return normalized * visibleSpan;
+    return yToVolts(normalized, sourceConfig);
   }
 
   function applyDragLevel(clientY) {
@@ -3015,10 +3310,13 @@ function newFrame() {
   // in time, correct the backing store before drawing so nothing is stretched.
   resizeScopeIfNeeded();
   if (nextFrameBuffer.ready && nextFrameBuffer.sequence !== renderedFrameSequence) {
+    const renderStart = typeof performance !== "undefined" ? performance.now() : Date.now();
     renderFrameBuffer(nextFrameBuffer);
     renderedFrameSequence = nextFrameBuffer.sequence;
     nextFrameBuffer.ready = false;
+    lastRenderUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - renderStart) * 1000;
     recordDisplayFps();
+    reportClientMetrics(lastDecodeUs, lastRenderUs, lastMetricsSeq);
     updateAcquisitionInfo();
   }
   wglp.update();
