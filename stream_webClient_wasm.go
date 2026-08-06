@@ -26,6 +26,7 @@ const (
 	ctrlRtt   = 4
 
 	ctrlStatusOpcode = 5
+	ctrlMetrics      = 6
 
 	ctrlFlagDMA     = 0x2
 	ctrlFlagWantACK = 0x8
@@ -96,11 +97,39 @@ func main() {
 		if !socketReady() {
 			return false
 		}
-		flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
+		flags := uint32(ctrlFlagWantACK)
 		markCtrlSent()
 		_ = sendCtrl(ctrlSet, rate, count, flags)
 		_ = sendCtrl(ctrlStart, 0, 0, 0)
 		startPingLoop()
+		return true
+	}))
+
+	js.Global().Set("LABSOFT_ackServerSync", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if _, _, ok := syncAcquisitionFromJS(); !ok {
+			if len(args) >= 2 {
+				rate := uint32(args[0].Int())
+				count := uint32(args[1].Int())
+				if rate > 0 && count > 0 {
+					currentSampleRate = rate
+					currentSampleCount = count
+				}
+			}
+		}
+		if socketReady() && currentSampleRate > 0 && currentSampleCount > 0 {
+			startPingLoop()
+		}
+		return true
+	}))
+
+	js.Global().Set("LABSOFT_sendMetrics", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) < 3 || !socketReady() {
+			return false
+		}
+		decodeUs := uint32(args[0].Int())
+		renderUs := uint32(args[1].Int())
+		seq := uint32(args[2].Int())
+		_ = sendCtrl(ctrlMetrics, decodeUs, renderUs, seq)
 		return true
 	}))
 
@@ -121,7 +150,7 @@ func initWebSocketHandlers() {
 	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		reconnectAttempt = 0
 		reportConnectionStatus(true, "Connected")
-		resumeAcquisitionAfterConnect()
+		joinStreamAfterConnect()
 		return nil
 	})
 	onMsg = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -207,12 +236,17 @@ func reconnectDelayMs(attempt uint32) int {
 	return delay
 }
 
+func joinStreamAfterConnect() {
+	// Subscribe without changing server capture rate; JS syncs from STATUS first.
+	_ = sendCtrl(ctrlStart, 0, 0, 0)
+}
+
 func resumeAcquisitionAfterConnect() {
 	if currentSampleRate == 0 || currentSampleCount == 0 {
 		stopPingLoop()
 		return
 	}
-	flags := uint32(ctrlFlagDMA | ctrlFlagWantACK)
+	flags := uint32(ctrlFlagWantACK)
 	markCtrlSent()
 	_ = sendCtrl(ctrlSet, currentSampleRate, currentSampleCount, flags)
 	_ = sendCtrl(ctrlStart, 0, 0, 0)
@@ -241,8 +275,26 @@ func socketReady() bool {
 	return ws.Get("readyState").Int() == 1
 }
 
+func syncAcquisitionFromJS() (rate, count uint32, ok bool) {
+	rate = getUint32Config("LABSOFT_SET_RATE", 0)
+	count = getUint32Config("LABSOFT_SET_COUNT", 0)
+	if rate == 0 || count == 0 {
+		rate = getUint32Config("LABSOFT_SAMPLE_RATE", 0)
+		count = getUint32Config("LABSOFT_SAMPLE_COUNT", 0)
+	}
+	if rate > 0 && count > 0 {
+		currentSampleRate = rate
+		currentSampleCount = count
+		return rate, count, true
+	}
+	if currentSampleRate > 0 && currentSampleCount > 0 {
+		return currentSampleRate, currentSampleCount, true
+	}
+	return 0, 0, false
+}
+
 func startPingLoop() {
-	if currentSampleRate == 0 || currentSampleCount == 0 {
+	if _, _, ok := syncAcquisitionFromJS(); !ok {
 		stopPingLoop()
 		return
 	}
@@ -272,11 +324,12 @@ func sendPingProbe() {
 	if !socketReady() {
 		return
 	}
-	if currentSampleRate == 0 || currentSampleCount == 0 {
+	rate, count, ok := syncAcquisitionFromJS()
+	if !ok {
 		return
 	}
 	pendingPingMs = performanceNowMs()
-	_ = sendCtrl(ctrlSet, currentSampleRate, currentSampleCount, ctrlFlagWantACK)
+	_ = sendCtrl(ctrlSet, rate, count, ctrlFlagWantACK)
 }
 
 func reportLivePing(rttMs float64, live bool) {
