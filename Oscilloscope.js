@@ -802,6 +802,81 @@ function formatFpsValue(value) {
   return value > 0 ? value.toFixed(1) : "--";
 }
 
+const WS_RX_ROLLING_MS = 500;
+let wsRxAdcsBytesAcc = 0;
+let wsRxTotalBytesAcc = 0;
+let wsRxLastSampleTime = 0;
+let wsRxAdcsBps = 0;
+let wsRxTotalBps = 0;
+
+function resetWsRxThroughput() {
+  wsRxAdcsBytesAcc = 0;
+  wsRxTotalBytesAcc = 0;
+  wsRxLastSampleTime = 0;
+  wsRxAdcsBps = 0;
+  wsRxTotalBps = 0;
+}
+
+function tickWsRxThroughput(adcsBytes, totalBytes) {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (adcsBytes > 0) {
+    wsRxAdcsBytesAcc += adcsBytes;
+  }
+  if (totalBytes > 0) {
+    wsRxTotalBytesAcc += totalBytes;
+  }
+  if (wsRxLastSampleTime === 0) {
+    wsRxLastSampleTime = now;
+    return;
+  }
+  const elapsed = now - wsRxLastSampleTime;
+  if (elapsed >= WS_RX_ROLLING_MS) {
+    wsRxAdcsBps = (wsRxAdcsBytesAcc * 1000) / elapsed;
+    wsRxTotalBps = (wsRxTotalBytesAcc * 1000) / elapsed;
+    wsRxAdcsBytesAcc = 0;
+    wsRxTotalBytesAcc = 0;
+    wsRxLastSampleTime = now;
+    updateAcquisitionInfo();
+  }
+}
+
+function ingestWsRxTotal(byteLength) {
+  const n = Number(byteLength);
+  if (Number.isFinite(n) && n > 0) {
+    tickWsRxThroughput(0, n);
+  }
+}
+
+function recordWsRxAdcsBytes(byteLength) {
+  const n = Number(byteLength);
+  if (Number.isFinite(n) && n > 0) {
+    tickWsRxThroughput(n, 0);
+  }
+}
+
+function formatThroughputMbps(bytesPerSec) {
+  if (!(bytesPerSec > 0) || !Number.isFinite(bytesPerSec)) {
+    return "--";
+  }
+  return (bytesPerSec * 8 / 1e6).toFixed(2);
+}
+
+function formatThroughputKibPerSec(bytesPerSec) {
+  if (!(bytesPerSec > 0) || !Number.isFinite(bytesPerSec)) {
+    return "--";
+  }
+  return (bytesPerSec / 1024).toFixed(0);
+}
+
+function getTheoreticalAdcsBps(appliedRateHz, sampleCount) {
+  if (!(appliedRateHz > 0) || !(sampleCount > 0)) {
+    return 0;
+  }
+  return appliedRateHz * (4 + 48 / sampleCount);
+}
+
+const WS_FEAT_RNDIS = 0x80;
+
 const serverMetrics = {
   appliedRate: 0,
   appliedCount: 0,
@@ -813,6 +888,8 @@ const serverMetrics = {
   maxRate: 0,
   maxSamps: 0,
   features: 0,
+  rndisTxBps: 0,
+  rndisRxBps: 0,
   mode: "--",
   rttMs: 0,
   pingLive: false,
@@ -974,6 +1051,13 @@ function ingestServerStatus(status) {
   serverMetrics.maxRate = status.maxRate || 0;
   serverMetrics.maxSamps = status.maxSamps || 0;
   serverMetrics.features = status.features || 0;
+  if (serverMetrics.features & WS_FEAT_RNDIS) {
+    serverMetrics.rndisTxBps = status.rndisTxBps || 0;
+    serverMetrics.rndisRxBps = status.rndisRxBps || 0;
+  } else {
+    serverMetrics.rndisTxBps = 0;
+    serverMetrics.rndisRxBps = 0;
+  }
   serverMetrics.mode = serverModeFromFlags(serverMetrics.flags);
   if (Number.isFinite(status.rttMs) && status.rttMs > 0) {
     serverMetrics.rttMs = status.rttMs;
@@ -1148,6 +1232,7 @@ function markConnectionLost() {
   ingestFpsCount = 0;
   ingestFpsLastSampleTime = 0;
   lastIngestSeq = 0;
+  resetWsRxThroughput();
 }
 
 function resumeOscilloscopeAfterReconnect() {
@@ -1215,6 +1300,7 @@ window.ingestServerStatus = ingestServerStatus;
 window.ingestPacketMetrics = ingestPacketMetrics;
 window.ingestLivePing = ingestLivePing;
 window.ingestConnectionStatus = ingestConnectionStatus;
+window.ingestWsRxTotal = ingestWsRxTotal;
 
 function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
@@ -1261,6 +1347,22 @@ function updateAcquisitionInfo() {
     lagSuffix += `   |   Target ingest: ${formatFpsValue(targetIngestFps)} fps`;
   }
 
+  const theoryN = serverMetrics.appliedCount > 0 ? serverMetrics.appliedCount : sampleCount;
+  const theoreticalAdcsBps = getTheoreticalAdcsBps(appliedRate, theoryN);
+  let utilizationPct = "";
+  if (theoreticalAdcsBps > 0 && wsRxAdcsBps > 0) {
+    utilizationPct = ` (${Math.min(999, (100 * wsRxAdcsBps) / theoreticalAdcsBps).toFixed(0)}%)`;
+  }
+  let throughputText =
+    `   |   WS RX (ADCS): ${formatThroughputMbps(wsRxAdcsBps)} Mbps (${formatThroughputKibPerSec(wsRxAdcsBps)} KiB/s)` +
+    `   |   WS RX (total): ${formatThroughputMbps(wsRxTotalBps)} Mbps (${formatThroughputKibPerSec(wsRxTotalBps)} KiB/s)` +
+    `   |   Theory ADCS: ${formatThroughputMbps(theoreticalAdcsBps)} Mbps (${formatThroughputKibPerSec(theoreticalAdcsBps)} KiB/s) @ ${appliedRate} Hz, N=${theoryN}${utilizationPct}`;
+  if (serverMetrics.features & WS_FEAT_RNDIS) {
+    throughputText +=
+      `   |   RNDIS TX (server→client): ${formatThroughputMbps(serverMetrics.rndisTxBps)} Mbps` +
+      `   |   RNDIS RX (client→server): ${formatThroughputMbps(serverMetrics.rndisRxBps)} Mbps`;
+  }
+
   acquisitionInfo.textContent =
     `Server: ${formatConnectionStatus()}` +
     `   |   Capture: ${sampleCount} samples @ ${captureRateText} = ${formatDuration(captureSeconds)}` +
@@ -1268,6 +1370,7 @@ function updateAcquisitionInfo() {
     `   |   Trigger headroom: ${headroom} samples (~70% shown, ~30% reserved for triggering)` +
     `   |   Ingest: ${formatFpsValue(ingestFpsValue)} fps` +
     `   |   Display: ${formatFpsValue(displayFpsValue)} fps` +
+    throughputText +
     `   |   Seq: ${seqText}` +
     `   |   Drops: ${dropsText}` +
     `   |   Overruns: ${overrunsText}` +
@@ -1871,6 +1974,8 @@ function ingestWebSocketFrame(arrayBuffer) {
   if (frameView.getUint32(0, false) !== 0x41444353) {
     return;
   }
+
+  recordWsRxAdcsBytes(frameView.byteLength);
 
   const adctSeq = readAdctSeqFromFrame(frameView, frameView.byteLength);
   if (adctSeq > 0 && adctSeq === lastIngestSeq) {
