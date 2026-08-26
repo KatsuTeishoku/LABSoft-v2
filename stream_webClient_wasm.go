@@ -31,8 +31,11 @@ const (
 	ctrlFlagDMA     = 0x2
 	ctrlFlagWantACK = 0x8
 
-	statusFrameSize  = 48
-	trailerFrameSize = 32
+	wsFeatRNDIS = 0x80
+
+	statusFrameSize      = 48
+	statusFrameRNDISSize = 64
+	trailerFrameSize     = 32
 )
 
 var (
@@ -351,11 +354,22 @@ func reportLivePing(rttMs float64, live bool) {
 	}
 }
 
+func reportWsRxTotal(n int) {
+	if n <= 0 {
+		return
+	}
+	ingest := js.Global().Get("ingestWsRxTotal")
+	if ingest.Type() == js.TypeFunction {
+		ingest.Invoke(n)
+	}
+}
+
 func routeWebSocketMessage(data js.Value) {
 	buf := arrayBufferToBytes(data)
 	if len(buf) < 4 {
 		return
 	}
+	reportWsRxTotal(len(buf))
 
 	magic := binary.BigEndian.Uint32(buf[0:4])
 	switch magic {
@@ -405,8 +419,13 @@ func emitServerStatus(buf []byte) {
 	status.Set("vrefMv", binary.BigEndian.Uint32(buf[32:36]))
 	status.Set("maxRate", binary.BigEndian.Uint32(buf[36:40]))
 	status.Set("maxSamps", binary.BigEndian.Uint32(buf[40:44]))
-	status.Set("features", binary.BigEndian.Uint32(buf[44:48]))
+	features := binary.BigEndian.Uint32(buf[44:48])
+	status.Set("features", features)
 	status.Set("rttMs", rttMs)
+	if len(buf) >= statusFrameRNDISSize && features&wsFeatRNDIS != 0 {
+		status.Set("rndisTxBps", binary.BigEndian.Uint32(buf[56:60]))
+		status.Set("rndisRxBps", binary.BigEndian.Uint32(buf[60:64]))
+	}
 
 	ingest := js.Global().Get("ingestServerStatus")
 	if ingest.Type() == js.TypeFunction {
