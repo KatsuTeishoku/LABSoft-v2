@@ -1,6 +1,8 @@
 /* Shared Light / Dark Mode tokens for LABSoft UI chrome.
    Only .scope_frame (the black oscilloscope display) is excluded. */
 :root {
+    --ui-ch1: #c9a227;
+    --ui-ch2: #00a8a2;
     --ui-bg: #ffffff;
     --ui-bg-subtle: #f9f9f9;
     --ui-bg-muted: #eae8eb;
@@ -35,6 +37,8 @@
 html[data-theme="dark"],
 :root[data-theme="dark"] {
     color-scheme: dark;
+    --ui-ch1: #ffd700;
+    --ui-ch2: #00cec8;
     --ui-bg: #1a1a1e;
     --ui-bg-subtle: #242428;
     --ui-bg-muted: #2a2a30;
@@ -107,4 +111,37 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     top: 12px;
     right: 12px;
     z-index: 1000;
+}
+
+/* Top navigation shared by Oscilloscope and Function Generator demo pages. */
+.labsoft_top_nav {
+    display: flex;
+    align-items: center;
+    gap: calc(14px * var(--page-ui-scale, 1.1));
+    padding: calc(8px * var(--page-ui-scale, 1.1)) calc(12px * var(--page-ui-scale, 1.1));
+    border-bottom: 1px solid var(--ui-border);
+    background-color: var(--ui-bg);
+    min-width: 0;
+}
+
+.labsoft_top_nav > a {
+    text-decoration: none;
+    color: var(--ui-menu-link);
+    font-size: calc(0.85rem * var(--page-ui-scale, 1.1));
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.labsoft_top_nav > a:hover {
+    opacity: 0.75;
+}
+
+.labsoft_top_nav > a.labsoft_nav_active {
+    font-weight: 700;
+    color: var(--ui-text-strong);
+}
+
+.labsoft_top_nav .theme_toggle {
+    margin-left: auto;
+    flex-shrink: 0;
 }

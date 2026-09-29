@@ -11,8 +11,22 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>LABSoft</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="ui-theme.css?v=2" type="text/css" />
-    <link rel="stylesheet" href="Oscilloscope.css?v=16" type="text/css" />
+    <link rel="stylesheet" href="ui-theme.css?v=4" type="text/css" />
+    <link rel="stylesheet" href="Oscilloscope.css?v=26" type="text/css" />
+    <script>
+      window.LABSOFT_VIEWPORT_SCALE_CONFIG = {
+        id: "scope",
+        cssVar: "--scope-ui-scale",
+        pageCssVar: "--page-ui-scale",
+        storageKey: "LABSOFT_WS_SCOPE_UI_SCALE",
+        refWidth: 1920,
+        refHeight: 1080,
+        boost: 1,
+        min: 0.55,
+        max: 1.25,
+      };
+    </script>
+    <script src="labsoft-viewport-scale.js?v=4"></script>
     <script>
       (function () {
         try {
@@ -194,7 +208,7 @@
                 data-step-values="100 s,50 s,20 s,10 s,5 s,2 s,1 s,500 ms,200 ms,100 ms,50 ms,20 ms,10 ms,5 ms,2 ms,1 ms,500 us,200 us,100 us,50 us,20 us,10 us,5 us,2 us,1 us,0 s,-1 us,-2 us,-5 us,-10 us,-20 us,-50 us,-100 us,-200 us,-500 us,-1 ms,-2 ms,-5 ms,-10 ms,-20 ms,-50 ms,-100 ms,-200 ms,-500 ms,-1 s,-2 s,-5 s,-10 s,-20 s,-50 s,-100 s"
                 data-field-kind="time-signed">
 
-            <p>Time per Division</p>
+            <p class="time_per_div_label" title="Time per Division">Time/Div</p>
             <input type="text" inputmode="text" name="time_per_div" id="time_per_div"
                 class="scope_field" value="5 ms/div" autocomplete="off"
                 title="Type a value, or scroll up/down to step"
@@ -259,7 +273,7 @@
 
                 <!-- Column 2 -->
                 <div>
-                    <p>Level</p>
+                    <p class="trigger_level_label">Level</p>
                     <input type="text" inputmode="text" name="Trigger_Level" id="Trigger_Level"
                         class="scope_field" value="0 V" autocomplete="off"
                         title="Type a level (-25 V to +25 V), drag the trigger line, or scroll up/down in 0.1 V steps"
@@ -348,7 +362,7 @@
             <script src="wasm_exec.js"></script>
             <script src="wasm-loader.js"></script>
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=65"></script>
+            <script src="Oscilloscope.js?v=66"></script>
 
         </div>
     </div>

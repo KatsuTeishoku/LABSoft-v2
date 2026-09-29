@@ -3400,6 +3400,11 @@ window.addEventListener("resize", function () {
   resizeScopeIfNeeded(true);
 });
 
+window.addEventListener("labsoft-ui-scale-change", function () {
+  updateAxisLabels();
+  resizeScopeIfNeeded(true);
+});
+
 // Track the actual size of the display box so late layout changes (fonts,
 // CSS grid settling, panel resizing) always keep the canvas resolution correct.
 if (typeof ResizeObserver !== "undefined" && (plotArea || canvas)) {
