@@ -1,3 +1,9 @@
+html,
+body {
+    height: 100%;
+    overflow: hidden;
+}
+
 body {
     margin: 0;
     background-color: var(--ui-bg);
@@ -7,27 +13,56 @@ body {
 
 .parent {
     display: grid;
-    /* Columns 1-9 = Oscilloscope, fixed at 80% of the width.
-       Columns 10-12 = Channel 1 / Channel 2 / Run+Trigger, sharing the
-       remaining 20% equally and staying responsive.
-       9 x 4fr = 36 and 3 x 3fr = 9  ->  36 / 45 = 80% scope, ~6.67% each. */
+    --scope-scale: var(--scope-ui-scale, var(--labsoft-ui-scale, 1));
+    --scope-control-label-size: calc(0.95rem * var(--scope-scale));
+    --scope-control-title-size: calc(1.1rem * var(--scope-scale));
+    --scope-control-field-size: calc(0.95rem * var(--scope-scale));
+    /* Columns 1-9 = Oscilloscope (~80%). Columns 10-12 = controls (~20%). */
     grid-template-columns:
         repeat(9, minmax(0, 4fr))
         repeat(3, minmax(0, 3fr));
-    grid-template-rows: repeat(21, minmax(0, auto));
-    gap: 0px; 
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    gap: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
     margin: 0;
     padding: 0;
     background-color: var(--ui-bg);
     color: var(--ui-text);
 }
 
-/* Make the channel controls fill (and stay within) their responsive columns. */
+/* Channel panels: compact stacked form so all controls stay visible without scrolling. */
 .channel_1_buttons,
 .channel_2_buttons {
     box-sizing: border-box;
-    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: calc(4px * var(--scope-scale));
+    padding: calc(8px * var(--scope-scale)) calc(8px * var(--scope-scale)) calc(10px * var(--scope-scale));
     min-width: 0;
+    overflow: hidden;
+}
+
+.channel_1_buttons br,
+.channel_2_buttons br {
+    display: none;
+}
+
+.channel_1_buttons p,
+.channel_2_buttons p,
+.run_buttons p,
+.Horizontal_Offset_buttons p,
+.Trigger_Buttons p {
+    margin: 0;
+    padding: 0;
+    line-height: 1.2;
+    font-size: var(--scope-control-label-size);
+    font-weight: 600;
+    color: var(--ui-text);
 }
 
 .channel_1_buttons select,
@@ -39,7 +74,9 @@ body {
     box-sizing: border-box;
     width: 100%;
     max-width: 100%;
-    margin: 2px 0;
+    margin: 0;
+    flex-shrink: 0;
+    font-size: var(--scope-control-field-size);
 }
 
 /* .parent > * {
@@ -49,10 +86,10 @@ body {
 .menu1 {
     grid-column: span 12 / span 12;
     background-color: var(--ui-bg);
-    padding: 8px 5px;
+    padding: calc(8px * var(--scope-scale)) calc(5px * var(--scope-scale));
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: calc(10px * var(--scope-scale));
     border-bottom: 1px solid var(--ui-border);
      
 }
@@ -62,7 +99,7 @@ body {
     color: var(--ui-menu-link);
     text-align: center;
     display: inline-block;
-    font-size: 0.85em;
+    font-size: calc(0.85em * var(--scope-scale));
     font-weight: 500;
     cursor: pointer;
     padding: 1px 3px;
@@ -81,11 +118,11 @@ body {
     grid-column: span 12 / span 12;
     grid-row-start: 2;
     background-color: var(--ui-bg-muted);
-    padding: 5px 0px;
+    padding: 0;
+    min-height: 0;
     display: flex;
-    /* gap: 5px; */
     align-items: center;
-    overflow-x: auto;
+    overflow: hidden;
 }
 
 .menu2 > a {
@@ -114,16 +151,7 @@ body {
 }
 
 .status_bar {
-    grid-column: span 12 / span 12;
-    grid-row-start: 3;
-    background-color: #00aa00; /* Bright green color matching the image */
-    height: 4px; /* Thin line */
-    padding: 0;
-    margin-top: -10px; /* Overrides the grid gap to pull it directly under menu2 */
-    align-self: start; /* Prevents the bar from stretching to fill the 1fr grid row height */
-    font-size: 0; /* Hides any text inside the div to maintain the thin height */
-    border: none;
-    z-index: 10; /* Ensures it renders visually on top if there's any overlap */
+    display: none;
 }
 
 /* .channel_1_text {
@@ -137,49 +165,55 @@ body {
 } */
 
 .channel_1_buttons {
-    grid-row: span 8 / span 8;
-    grid-column-start: 10;
-    grid-row-start: 5;
+    grid-row: 3;
+    grid-column: 10;
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
     text-align: center;
     box-shadow: 0 2px 4px var(--ui-shadow);
+    min-width: 0;
+    height: auto;
+    overflow: hidden;
 }
 
 .channel_2_buttons {
-    grid-row: span 8 / span 8;
-    grid-column-start: 11;
-    grid-row-start: 5;
+    grid-row: 3;
+    grid-column: 11;
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
     text-align: center;
     box-shadow: 0 2px 4px var(--ui-shadow);
+    min-width: 0;
+    height: auto;
+    overflow: hidden;
 }
 
 .run_buttons {
-    grid-row: span 4 / span 4;
-    grid-column-start: 12;
-    grid-row-start: 5;
+    grid-row: 3;
+    grid-column: 12;
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
     text-align: center;
     box-shadow: 0 2px 4px var(--ui-shadow);
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    padding: 12px 10px;
+    gap: calc(8px * var(--scope-scale));
+    padding: calc(12px * var(--scope-scale)) calc(10px * var(--scope-scale));
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
 }
 
 .scope_run_btn {
     width: 100%;
-    padding: 10px 14px;
-    font-size: 0.95rem;
+    padding: calc(10px * var(--scope-scale)) calc(14px * var(--scope-scale));
+    font-size: var(--scope-control-label-size);
     font-weight: 600;
-    border-radius: 8px;
+    border-radius: calc(8px * var(--scope-scale));
     border: 1px solid transparent;
     cursor: pointer;
     transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.1s ease;
@@ -232,6 +266,7 @@ body {
 .run_buttons select {
     width: 100%;
     margin-top: 4px;
+    font-size: var(--scope-control-field-size);
 }
 
 /* Acquisition info sits beneath the scope frame (outside .scope_frame) and
@@ -239,66 +274,88 @@ body {
 .Oscilloscope_Canvas > .acquisition_info_panel {
     box-sizing: border-box;
     width: 100%;
-    margin: 8px 0 2px 0;
-    padding: 8px 12px;
+    margin: calc(8px * var(--scope-scale)) 0 2px 0;
+    padding: calc(8px * var(--scope-scale)) calc(12px * var(--scope-scale));
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
     text-align: left;
     overflow-wrap: anywhere;
     color: var(--ui-text-muted);
+    font-size: calc(0.85rem * var(--scope-scale));
 }
 
 .Horizontal_Offset_text {
-    grid-column-start: 10;
-    grid-row-start: 13;
-    text-align: center;
-    font-weight: normal;
-    align-self: end; /* Push text closer to the box below it */
-    font-size: 0.9rem;
-    color: var(--ui-text);
+    display: none;
 }
 
 .Trigger_text {
-    grid-column: span 2 / span 2;
-    grid-column-start: 11;
-    grid-row-start: 13;
-    text-align: center;
-    font-weight: normal;
-    align-self: end; /* Push text closer to the box below it */
-    font-size: 0.9rem;
-    color: var(--ui-text);
+    display: none;
 }
 
 .Horizontal_Offset_buttons {
-    grid-row: span 8 / span 8;
-    grid-column-start: 10;
-    grid-row-start: 14;
+    grid-row: 4;
+    grid-column: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: calc(6px * var(--scope-scale));
     text-align: center;
     font-weight: normal;
-    margin: 6px 0 2px 0;
-    font-size: 0.8rem;
+    margin: calc(6px * var(--scope-scale)) 0 2px 0;
+    font-size: var(--scope-control-label-size);
     color: var(--ui-text);
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
+    padding: calc(10px * var(--scope-scale)) calc(12px * var(--scope-scale));
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+}
+
+.Horizontal_Offset_buttons > p:first-child {
+    font-size: var(--scope-control-title-size);
+    font-weight: 600;
+    text-align: center;
+}
+
+.Horizontal_Offset_buttons p {
+    font-size: var(--scope-control-label-size);
+    font-weight: 600;
+    text-align: center;
+}
+
+.Horizontal_Offset_buttons .time_per_div_label {
+    font-size: var(--scope-control-label-size);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    line-height: 1.25;
+}
+
+.Horizontal_Offset_buttons .scope_field {
+    font-size: var(--scope-control-field-size);
+    padding: calc(7px * var(--scope-scale)) calc(10px * var(--scope-scale));
 }
 
 .Trigger_Buttons {
-    grid-column: span 2 / span 2;
-    grid-row: span 8 / span 8;
-    grid-column-start: 11;
-    grid-row-start: 14;
-    margin: 6px 0 2px 0;
-    font-size: 0.8rem;
+    grid-row: 4;
+    grid-column: 11 / span 2;
+    margin: calc(6px * var(--scope-scale)) 0 2px 0;
+    font-size: var(--scope-control-label-size);
     color: var(--ui-text);
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--scope-scale));
     text-align: center;
     box-sizing: border-box;
-    padding: 6px;
+    padding: calc(6px * var(--scope-scale));
     min-width: 0;
+    min-height: 0;
+    overflow: auto;
 }
 
 .Trigger_Buttons .trigger_controls_grid {
@@ -319,15 +376,27 @@ body {
     max-width: 100%;
     min-width: 0;
     margin: 2px 0;
+    font-size: var(--scope-control-field-size);
+}
+
+.Trigger_Buttons .trigger_level_label {
+    font-size: var(--scope-control-title-size);
+    font-weight: 600;
+}
+
+.Trigger_Buttons #Trigger_Level {
+    font-size: var(--scope-control-field-size);
+    padding: calc(7px * var(--scope-scale)) calc(10px * var(--scope-scale));
 }
 
 /* Align and compact the headers (Channel 1, Channel 2, etc.) */
 .channel_1_text, .channel_2_text {
     text-align: center;
-    font-weight: normal;
-    font-size: 0.9rem;
+    font-weight: 600;
+    font-size: var(--scope-control-title-size);
     color: var(--ui-text);
-    align-self: end; /* Push text closer to the box below it */
+    flex-shrink: 0;
+    margin-bottom: calc(2px * var(--scope-scale));
 }
 
 .channel_enable_btn {
@@ -347,10 +416,10 @@ body {
 }
 
 .trigger_status {
-    margin-top: 10px;
-    padding: 6px 8px;
+    margin-top: calc(10px * var(--scope-scale));
+    padding: calc(6px * var(--scope-scale)) calc(8px * var(--scope-scale));
     font-family: monospace;
-    font-size: 12px;
+    font-size: calc(13px * var(--scope-scale));
     color: var(--ui-text);
     background: var(--ui-bg-status);
     border: 1px solid var(--ui-border);
@@ -370,9 +439,9 @@ body {
 .scope_field {
     box-sizing: border-box;
     width: 100%;
-    padding: 5px 8px;
+    padding: calc(5px * var(--scope-scale)) calc(8px * var(--scope-scale));
     font-family: monospace;
-    font-size: 0.95em;
+    font-size: var(--scope-control-field-size);
     color: var(--ui-text-strong);
     background-color: var(--ui-field-bg);
     border: 2px solid var(--ui-field-border);
@@ -506,51 +575,46 @@ body {
 }
 
 .Oscilloscope_Canvas {
-    grid-column: span 9 / span 9;
-    grid-row: span 24 / span 24;
-    grid-column-start: 1;
-    grid-row-start: 4;
+    grid-column: 1 / span 9;
+    grid-row: 3 / span 2;
+    display: flex;
+    flex-direction: column;
     width: 100%;
+    height: 100%;
     min-width: 0;
-    --plot-width: 1000px;
-    --plot-height: 600px;
-    /* Narrower y-axis maximizes the signal plot; the freed width flows into the
-       plot's 1fr column automatically. --pad-width reserves room on the right so
-       the last time-division label no longer overlaps the display. */
-    --y-axis-width: 60px;
-    /* Just wide enough to hold the right half of the last x-axis label. */
-    --pad-width: 34px;
+    min-height: 0;
+    --y-axis-width: calc(72px * var(--scope-scale));
+    --pad-width: calc(36px * var(--scope-scale));
+}
 
-    body {
-    background-color: rgb(0.1, 0.1, 0.1);
-    color: white;
-    font-family: 'Roboto', sans-serif;
-    }
-
-    .canvas {
-    width: 100%;
-    height: 70vh;
-    }
+.Oscilloscope_Canvas > .acquisition_info_panel {
+    flex-shrink: 0;
 }
 
 .scope_frame {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
     box-sizing: border-box;
     background-color: #000;
     border: 1px solid #3a3a3a;
-    padding: 6px 6px 8px;
+    padding: calc(6px * var(--scope-scale)) calc(6px * var(--scope-scale)) calc(8px * var(--scope-scale));
     width: 100%;
     min-width: 0;
+    min-height: 0;
     /* Excluded from Light/Dark Mode — always keeps the scope look. */
     color-scheme: dark;
+    --scope-y-label-size: calc(17px * var(--scope-scale));
+    --scope-ch-label-size: calc(var(--scope-y-label-size) + 5px);
 }
 
 .scope_frame .scope_header {
     display: grid;
     grid-template-columns: var(--y-axis-width) minmax(0, 1fr) var(--pad-width);
     width: 100%;
-    height: 22px;
+    height: calc(34px * var(--scope-scale));
     align-items: center;
+    flex-shrink: 0;
 }
 
 .scope_frame .scope_pad {
@@ -560,18 +624,24 @@ body {
 .scope_frame .scope_panel {
     display: grid;
     grid-template-columns: var(--y-axis-width) minmax(0, 1fr) var(--pad-width);
-    align-items: start;
+    grid-template-rows: minmax(0, 1fr) auto;
+    flex: 1 1 auto;
+    align-items: stretch;
     width: 100%;
     min-width: 0;
+    min-height: 0;
 }
 
 .scope_frame .y_axis {
+    grid-column: 1;
+    grid-row: 1;
     width: var(--y-axis-width);
-    height: var(--plot-height);
+    height: 100%;
+    min-height: 0;
     position: relative;
     overflow: visible;
     font-family: monospace;
-    font-size: 12px;
+    font-size: var(--scope-y-label-size);
     background-color: #000;
 }
 
@@ -583,6 +653,8 @@ body {
     line-height: 1;
     padding: 2px 4px;
     background-color: #000;
+    font-family: monospace;
+    font-size: var(--scope-ch-label-size);
 }
 
 .scope_frame .y_labels_header > span {
@@ -625,13 +697,7 @@ body {
 }
 
 .scope_frame .plot_column {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    position: relative;
-    z-index: 1;
-    min-width: 0;
-    width: 100%;
+    display: contents;
 }
 
 .scope_frame .plot_pad {
@@ -639,12 +705,16 @@ body {
 }
 
 .scope_frame .plot_area {
+    grid-column: 2;
+    grid-row: 1;
     position: relative;
     width: 100%;
-    height: var(--plot-height);
+    height: 100%;
+    min-height: 0;
     background: black;
     border: 1px solid #3a3a3a;
     min-width: 0;
+    z-index: 1;
 }
 
 .scope_frame .trigger_level_slider {
@@ -925,13 +995,15 @@ body {
 }
 
 .scope_frame .x_labels {
+    grid-column: 2;
+    grid-row: 2;
     position: relative;
     width: 100%;
-    height: 26px;
-    margin-top: 10px;
+    height: calc(32px * var(--scope-scale));
+    margin-top: calc(10px * var(--scope-scale));
     color: #0f0;
     font-family: monospace;
-    font-size: 12px;
+    font-size: var(--scope-y-label-size);
     white-space: nowrap;
     overflow: visible;
     line-height: 1;
@@ -994,5 +1066,19 @@ body {
 
 .scope_frame .plot_area.scope_cursor_active {
     cursor: crosshair;
+}
+
+@media (max-width: 960px) {
+    html,
+    body,
+    .parent {
+        overflow: auto;
+    }
+
+    .parent {
+        height: auto;
+        min-height: 100vh;
+        min-height: 100dvh;
+    }
 }
 

@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Function Generator — LABSoft</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="ui-theme.css?v=2" type="text/css" />
-    <link rel="stylesheet" href="Function Generator.css?v=9" type="text/css" />
+    <link rel="stylesheet" href="ui-theme.css?v=4" type="text/css" />
+    <link rel="stylesheet" href="Function Generator.css?v=16" type="text/css" />
     <script>
       (function () {
         try {
@@ -17,54 +17,27 @@
       })();
     </script>
     <script>
-      (function () {
-        var THEME_KEY = "LABSOFT_UI_THEME";
-        function currentTheme() {
-          return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-        }
-        function applyTheme(theme) {
-          if (theme === "dark") {
-            document.documentElement.setAttribute("data-theme", "dark");
-          } else {
-            document.documentElement.removeAttribute("data-theme");
-          }
-          var toggle = document.getElementById("Theme_Toggle");
-          if (toggle) {
-            var next = theme === "dark" ? "light" : "dark";
-            toggle.setAttribute("aria-label", "Switch to " + next + " mode");
-            toggle.title = "Switch to " + next + " mode";
-          }
-          try {
-            window.localStorage.setItem(THEME_KEY, theme);
-          } catch (e) { /* ignore */ }
-        }
-        function bindThemeToggle() {
-          var saved = null;
-          try { saved = window.localStorage.getItem(THEME_KEY); } catch (e) { saved = null; }
-          applyTheme(saved === "light" ? "light" : "dark");
-          var toggle = document.getElementById("Theme_Toggle");
-          if (toggle && !toggle.dataset.themeBound) {
-            toggle.dataset.themeBound = "1";
-            toggle.addEventListener("click", function () {
-              applyTheme(currentTheme() === "dark" ? "light" : "dark");
-              if (typeof window.LABSOFT_fgOnThemeChange === "function") {
-                window.LABSOFT_fgOnThemeChange();
-              }
-            });
-          }
-        }
-        if (document.readyState === "loading") {
-          document.addEventListener("DOMContentLoaded", bindThemeToggle);
-        } else {
-          bindThemeToggle();
-        }
-      })();
+      window.LABSOFT_VIEWPORT_SCALE_CONFIG = {
+        id: "fg",
+        cssVar: "--fg-ui-scale",
+        pageCssVar: "--page-ui-scale",
+        storageKey: "LABSOFT_WS_FG_UI_SCALE",
+        refWidth: 1920,
+        refHeight: 1080,
+        boost: 1.1,
+        min: 0.72,
+        max: 1.35,
+      };
     </script>
+    <script src="labsoft-viewport-scale.js?v=2"></script>
+    <script src="ui-theme.js?v=3"></script>
 </head>
 <body>
     <div class="fg_parent">
-        <div class="menu1">
-            <a href="/LABSoft.html" class="box">Home</a>
+        <nav class="menu1 labsoft_top_nav">
+            <a href="/LABSoft.html">Home</a>
+            <a href="/Oscilloscope.html">Oscilloscope</a>
+            <a href="/Function%20Generator.html" class="labsoft_nav_active">Function Generator</a>
             <button type="button" id="Theme_Toggle" class="theme_toggle" aria-label="Switch to light mode" title="Switch to light mode">
                 <svg class="theme_icon theme_icon_sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                     <circle cx="12" cy="12" r="4" fill="currentColor"/>
@@ -83,7 +56,7 @@
                     <path fill="currentColor" d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z"/>
                 </svg>
             </button>
-        </div>
+        </nav>
 
         <header class="fg_header">
             <h1 class="fg_title">Function Generator</h1>
@@ -97,7 +70,7 @@
                         <span id="fg_running_badge" class="fg_running_badge fg_state_stop">Stop</span>
                         <span id="fg_output_label" class="fg_output_label">Output 100 Hz</span>
                     </div>
-                    <canvas id="fg_preview_canvas" class="fg_preview_canvas"></canvas>
+                    <canvas id="fg_preview_canvas" class="fg_preview_canvas" aria-label="Waveform preview"></canvas>
                 </div>
                 <p class="fg_hw_note">Amplitude and offset are set on the hardware potentiometers.</p>
             </section>
@@ -127,8 +100,7 @@
                 </button>
                 <button type="button" class="fg_wave_btn" data-wave="dc" aria-pressed="false">
                     <svg class="fg_wave_symbol" viewBox="0 0 48 24" aria-hidden="true">
-                        <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                            d="M2 12 L46 12"/>
+                        <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M2 12 L46 12"/>
                     </svg>
                     <span class="fg_wave_label">DC Wave</span>
                 </button>
@@ -163,6 +135,6 @@
         window.LABSOFT_FG_WS_URL = "ws://lab2pi0host.local:8080/ws";
         window.LABSOFT_FG_CHANNEL = 0;
     </script>
-    <script src="FunctionGenerator.js?v=8"></script>
+    <script src="FunctionGenerator.js?v=12"></script>
 </body>
 </html>
