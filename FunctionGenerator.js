@@ -7,7 +7,6 @@
   const PREVIEW_AMP_V = 1;
   const PREVIEW_Y_MIN = -2.5;
   const PREVIEW_Y_MAX = 2.5;
-  const PREVIEW_UI_SCALE = 1.5;
   const CHANNEL = typeof window.LABSOFT_FG_CHANNEL === "number" ? window.LABSOFT_FG_CHANNEL : 0;
   const WS_URL = window.LABSOFT_FG_WS_URL || "ws://lab2pi0host.local:8080/ws";
 
@@ -32,6 +31,44 @@
     frequency: 100,
     period: 0.01,
   };
+
+  function getUiScale() {
+    if (typeof window.LABSOFT_getUiScale === "function") {
+      return window.LABSOFT_getUiScale();
+    }
+    return 1.1;
+  }
+
+  function getFgFontScale() {
+    const root = document.querySelector(".fg_parent");
+    if (!root) {
+      return 1.2;
+    }
+    const scale = parseFloat(getComputedStyle(root).getPropertyValue("--fg-font-scale"));
+    return Number.isFinite(scale) && scale > 0 ? scale : 1.2;
+  }
+
+  function getPreviewUiScale() {
+    return getUiScale() * getFgFontScale();
+  }
+
+  function getPreviewLabelScale() {
+    const root = document.querySelector(".fg_parent");
+    if (!root) {
+      return 1.3;
+    }
+    const scale = parseFloat(getComputedStyle(root).getPropertyValue("--fg-preview-label-scale"));
+    return Number.isFinite(scale) && scale > 0 ? scale : 1.3;
+  }
+
+  function getPreviewLabelFontPx() {
+    return 14 * getPreviewUiScale() * (getPreviewLabelScale() / 1.3);
+  }
+
+  function getTraceColor() {
+    const value = getComputedStyle(document.documentElement).getPropertyValue("--ui-ch1").trim();
+    return value || "#ffd700";
+  }
 
   function formatNumber(value) {
     if (!Number.isFinite(value)) {
@@ -347,6 +384,9 @@
         return;
       }
       if (msg && msg.type === "fg.state") {
+        if (typeof msg.channel === "number" && msg.channel !== CHANNEL) {
+          return;
+        }
         applyServerState(msg);
       }
     });
@@ -433,11 +473,6 @@
     });
   }
 
-  function setRunning(enabled) {
-    state.enabled = enabled;
-    updateRunButton();
-  }
-
   function updateWaveButtons() {
     waveButtons.forEach(function (btn) {
       const wave = btn.dataset.wave;
@@ -454,10 +489,7 @@
   }
 
   function onFrequencyCommit(hz) {
-    if (syncingFromServer) {
-      return;
-    }
-    if (!isFrequencyInRange(hz)) {
+    if (syncingFromServer || !isFrequencyInRange(hz)) {
       return;
     }
     state.frequency = hz;
@@ -496,7 +528,6 @@
 
   function waveVoltageAt(t, frequency, waveType) {
     const f = frequency;
-    const phase = 0;
     const offset = PREVIEW_OFFSET_V;
     const amp = PREVIEW_AMP_V;
 
@@ -505,24 +536,21 @@
     }
 
     const period = 1 / f;
-    const tNorm = ((t + phase / 360 / f) % period + period) % period;
+    const tNorm = (t % period + period) % period;
     const frac = tNorm / period;
 
     if (waveType === "sine") {
       return offset + amp * Math.sin(2 * Math.PI * f * t);
     }
-
     if (waveType === "triangle") {
       if (frac < 0.5) {
         return offset - amp + (4 * amp * frac);
       }
       return offset + amp - (4 * amp * (frac - 0.5));
     }
-
     if (waveType === "square") {
       return frac < 0.5 ? offset + amp : offset - amp;
     }
-
     return offset;
   }
 
@@ -566,11 +594,12 @@
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, width, height);
 
-    const ui = PREVIEW_UI_SCALE;
-    const padLeft = 44 * ui;
+    const ui = getPreviewUiScale();
+    const labelPx = getPreviewLabelFontPx();
+    const padLeft = Math.max(44 * ui, labelPx * 3.4);
     const padRight = 40 * ui;
-    const padTop = 52 * ui;
-    const padBottom = 28 * ui;
+    const padTop = Math.max(52 * ui, labelPx * 3.8);
+    const padBottom = Math.max(28 * ui, labelPx * 2.1);
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
     if (plotW <= 0 || plotH <= 0) {
@@ -582,6 +611,7 @@
     const yMin = PREVIEW_Y_MIN;
     const yMax = PREVIEW_Y_MAX;
     const ySpan = yMax - yMin;
+    const traceColor = getTraceColor();
 
     function xForTime(t) {
       return padLeft + (t / windowSec) * plotW;
@@ -620,7 +650,7 @@
     ctx.restore();
 
     ctx.fillStyle = labelColor;
-    ctx.font = (11 * ui) + "px monospace";
+    ctx.font = getPreviewLabelFontPx() + "px monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (let v = yMin; v <= yMax + 0.001; v += 1) {
@@ -640,7 +670,7 @@
     ctx.rect(padLeft, padTop, plotW, plotH);
     ctx.clip();
 
-    ctx.strokeStyle = "#ffd700";
+    ctx.strokeStyle = traceColor;
     ctx.lineWidth = 2 * ui;
     ctx.beginPath();
     const samples = Math.max(200, Math.floor(plotW));
@@ -666,10 +696,12 @@
   if (runButton) {
     runButton.addEventListener("click", function () {
       if (state.enabled) {
-        setRunning(false);
+        state.enabled = false;
+        updateRunButton();
         sendCommand({ cmd: "fg.stop", channel: CHANNEL });
       } else {
-        setRunning(true);
+        state.enabled = true;
+        updateRunButton();
         sendCommand({ cmd: "fg.run", channel: CHANNEL });
       }
     });
@@ -700,7 +732,9 @@
     window.addEventListener("resize", drawPreview);
   }
 
+  window.addEventListener("labsoft-ui-scale-change", drawPreview);
   window.LABSOFT_fgOnThemeChange = drawPreview;
+  window.LABSOFT_fgOnUiScaleChange = drawPreview;
 
   updateRunButton();
   updateWaveButtons();
