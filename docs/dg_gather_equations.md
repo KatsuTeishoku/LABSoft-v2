@@ -2,7 +2,9 @@
 
 Copy each LaTeX block into **Insert → Equation** (Alt+=) in Microsoft PowerPoint.
 
-Reference: `rpi_adc_stream_web.c` v0.54, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG4H** (`-H`, `-M 4`), **DG1H** (`-H`), **DG2/DG3**.
+Reference: `rpi_adc_stream_web.c` v0.57, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG4H** (`-H`, `-M 4`), **DG1H** (`-H`), **DG2/DG3** (DG2/DG3 include `-H` dma_a/b/c on batch rows).
+
+**High-rate `-H` target:** `f_SPI = 12.5` MHz, `R_s = 200` kHz (`-K 12500000 -H -R 200000`). Then `R_max = 390625` Hz.
 
 ---
 
@@ -13,7 +15,7 @@ f_{\mathrm{PWM}} = 1 \times 10^{6}\ \mathrm{Hz}
 ```
 
 ```latex
-f_{\mathrm{SPI}} = 1 \times 10^{6}\ \mathrm{Hz}
+f_{\mathrm{SPI}} = 1 \times 10^{6}\ \mathrm{Hz}\ \text{(default CLI; use } 12.5 \times 10^{6}\ \text{ for 200 kHz target)}
 ```
 
 ```latex
@@ -25,7 +27,8 @@ V_{\mathrm{ref}} = 5.0\ \mathrm{V}
 ```
 
 ```latex
-R_{\mathrm{max}} = \frac{f_{\mathrm{SPI}}}{N_{\mathrm{clk}}} = 31{,}250\ \mathrm{Hz}
+R_{\mathrm{max}} = \frac{f_{\mathrm{SPI}}}{N_{\mathrm{clk}}}
+\quad\text{(e.g. } 12.5\ \mathrm{MHz} \Rightarrow 390{,}625\ \mathrm{Hz}\text{; target } 200\ \mathrm{kHz}\text{)}
 ```
 
 ---
@@ -388,6 +391,28 @@ t_{\mathrm{DMA,C,proxy}} = t_{\mathrm{fill}}
 R_{\mathrm{achieved}} = \frac{N \cdot 10^{6}}{t_{\mathrm{batch}}}\ \mathrm{Hz}
 ```
 
+### Measured UI frame rate (v0.56+)
+
+One oscilloscope **frame** = one batch of \(N\) samples. CSV stores fixed-point fps as **`measured_batch_fps_x1000`** (divide by 1000 for frames/s):
+
+```latex
+f_{\mathrm{frame,measured}} = \frac{10^{6}}{t_{\mathrm{batch}}}\ \mathrm{fps}
+\quad\Leftrightarrow\quad
+\texttt{measured\_batch\_fps\_x1000} = \frac{10^{9}}{t_{\mathrm{batch}}}
+```
+
+Same value as \(R_{\mathrm{achieved}} / N\). Present on **DG1**, **DG1H**, **DG2**, **DG3**, **DG4**, **DG4H**.
+
+**DG3W** adds **`measured_ws_delivery_fps_x1000`**: wall time between consecutive WebSocket send completions (`lws_write` done → next), i.e. server delivery rate not client render rate.
+
+| CSV | Column | Meaning |
+|-----|--------|---------|
+| DG1/DG4/DG4H | `measured_batch_fps_x1000` | Batch capture fps (repeated on each sample row) |
+| DG1H/DG2/DG3 | `measured_batch_fps_x1000` | Batch capture fps from `capture_us` / inter-buffer wall |
+| DG3W | `measured_ws_delivery_fps_x1000` | WebSocket frame delivery fps (0 on first row) |
+
+Theory target: `applied_rate_hz / sample_count` fps (not logged; compare manually).
+
 | CSV column | Symbol | Meaning |
 |------------|--------|---------|
 | `fill_start_us` | \(usecs[n]\) | DMA USEC timestamp at start of RX block (CB0/CB3) |
@@ -419,7 +444,34 @@ T_{\mathrm{e2e}} \approx t_{\mathrm{fill}} + t_{\mathrm{proc}} + t_{\mathrm{unpa
 
 ## 9. WebSocket integration timing (DG3 / DG3W, `-M 3`)
 
-**Offline `-H` block capture:** DG2/DG3 batch rows still emit with `capture_us` / `process_us` and DG1H `local_latency_us`; WebSocket columns (`publish_us`, `queue_wait_us`, DG3W client metrics) are zero without `-W`.
+**Offline `-H` block capture:** DG2/DG3 batch rows still emit with `capture_us` / `process_us`, **dma_a/b/c_us** (same as DG1H), and DG1H-style `fill_start_us`; WebSocket columns (`publish_us`, `queue_wait_us`, DG3W client metrics) are zero without `-W`.
+
+### DG2/DG3 hardware DMA columns (`-H`, v0.55+)
+
+Same proxies as DG1H (one row per batch, not per sample):
+
+```latex
+t_{\mathrm{fill}} = t_{\mathrm{ready}} - t_{\mathrm{fill,start}}
+```
+
+```latex
+t_{\mathrm{handoff}} = usecs[n] - usecs[n-1]
+```
+
+```latex
+t_{\mathrm{DMA,A,proxy}} = t_{\mathrm{handoff}}, \quad
+t_{\mathrm{DMA,B,proxy}} = t_{\mathrm{DMA,C,proxy}} = t_{\mathrm{fill}}
+```
+
+```latex
+t_{\mathrm{theory,DMA,A}} = T_{\mathrm{theory,pwm,period}} = \frac{10^{6}}{R_s}\ \mu\mathrm{s}
+```
+
+```latex
+t_{\mathrm{theory,DMA,B}} = t_{\mathrm{theory,DMA,C}} = t_{\mathrm{theory,fill}} = 32N\ \mu\mathrm{s}
+```
+
+Non-`-H` captures: these columns are zero.
 
 ### Measured columns
 
