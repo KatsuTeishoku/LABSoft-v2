@@ -52,7 +52,7 @@ Remove-Item Env:GOOS, Env:GOARCH
 
 ## WebServer
 
-C server for the Raspberry Pi (SPI ADC sampling with DMA, streamed with libwebsockets). See [`WebServer/readme.md`](WebServer/readme.md) for the data format and RNDIS setup.
+C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using DMA and streams the data with libwebsockets. See [`WebServer/readme.md`](WebServer/readme.md) for the data format and RNDIS setup.
 
 ```bash
 sudo apt install libwebsockets-dev
@@ -63,6 +63,14 @@ sudo ./rpi_adc_stream_web [options]
 
 `rpi_adc_stream_web` takes command-line options (channels, sample count, SPI rate, WebSocket port, and more); see `main()` in `rpi_adc_stream_web.c`. The WebSocket port defaults to 8080.
 
+## Development workflow
+
+- **WebClient** is edited on the PC in this repo.
+- **WebServer** is edited on the Raspberry Pi (opened in Cursor over a Samba share). The Pi does not run git.
+- To publish server changes, run `.\sync-webserver.ps1` on the PC. It copies the Pi's source into `WebServer/` (skipping binaries), then commit and push. Use `-DryRun` to preview.
+
+Do not edit `WebServer/` on the PC; the next sync will overwrite it.
+
 ## Credits and license
 
-The Raspberry Pi DMA/ADC streaming code in `WebServer/` is based on work by Jeremy P Bentham, licensed under the Apache License 2.0. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
+The Raspberry Pi DMA/streaming code in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
