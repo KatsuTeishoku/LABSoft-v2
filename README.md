@@ -218,15 +218,15 @@ The ADC data also reaches the Pi about 100 ns late, which is a different number 
 
 | `-K` (SPI clock) | `J` (automatic) | Max sample rate | Status |
 |---|---|---|---|
-| 12500000 (12.5 MHz, default) | 1 | 250.0 kHz | Recommended. Clean to 266.7 kHz on a DC input |
+| 6.25 to 9.6 MHz | 1 | 153.8 to 210.5 kHz | Works, but glitches appear earlier (not recommended) |
 | 10416667 (10.417 MHz) | 1 | 222.2 kHz | Works |
+| 12500000 (12.5 MHz, default) | 1 | 250.0 kHz | Recommended. Clean to 266.7 kHz on a DC input |
+| 13.9 and 15.6 MHz | none | n/a | Unstable decoding: sine sweeps failed at every rate (at 15.6 MHz ADC1 and ADC2 need different shifts). Do not use |
 | 17857143 (17.857 MHz) | 0 | 307.7 kHz | Verified to the cap, with the browser at 285.7 kHz |
 | 20833333 (20.833 MHz) | 0 | 333.3 kHz (formula) | Usable only to about 200 to 240 kHz |
-| 13.9 and 15.6 MHz | none | n/a | Unstable decoding: sine sweeps failed at every rate (at 15.6 MHz ADC1 and ADC2 need different shifts). Do not use |
 | 25 MHz | none | n/a | Not usable: sine sweeps failed at every rate with `-J 0` and `-J 1` |
 | 31.25 MHz | none | n/a | Stable but half-scale: the last data bit is lost, so only 11 bits remain. The server cannot decode this yet |
 | 41.667 MHz | none | n/a | Not usable: values flip between two levels |
-| 6.25 to 9.6 MHz | 1 | 153.8 to 210.5 kHz | Works, but glitches appear earlier (not recommended) |
 
 The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
 
@@ -260,4 +260,5 @@ cd ~/LABSoft-v2-ADC-Module-Only && git pull --ff-only && cd WebServer && make cl
 Do not edit files on the Pi, so a pull never conflicts. Compiled binaries and `.exe` files are not tracked (see `.gitignore`).
 ## Credits and license
 
-The Raspberry Pi DMA/streaming code in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
+- **LABSoft** by [glenbenatiro](https://github.com/glenbenatiro/LABSoft): the original LABSoft, a C++ GUI application for Lab in a Box (a Raspberry Pi-powered electronics trainer kit). This project builds on it: the LABSoft name, the instrument design and the `LAB_*` / `LABSoft_Presenter_*` source files in `WebServer/` come from or follow that work. That repository did not list a license when this was written, so check with the author before redistributing its code.
+- **Raspberry Pi DMA and streaming code** in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
