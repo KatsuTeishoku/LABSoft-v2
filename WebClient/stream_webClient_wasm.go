@@ -27,15 +27,18 @@ const (
 
 	ctrlStatusOpcode = 5
 	ctrlMetrics      = 6
+	ctrlFrontend     = 7 // sample_rate = channel, sample_count = mux step, flags bit0 = AC
 
 	ctrlFlagDMA     = 0x2
 	ctrlFlagWantACK = 0x8
 
-	wsFeatRNDIS = 0x80
+	wsFeatRNDIS    = 0x80
+	wsFeatFrontend = 0x100
 
-	statusFrameSize      = 48
-	statusFrameRNDISSize = 64
-	trailerFrameSize     = 32
+	statusFrameSize         = 48
+	statusFrameRNDISSize    = 64
+	statusFrameFrontendSize = 68
+	trailerFrameSize        = 32
 )
 
 var (
@@ -133,6 +136,25 @@ func main() {
 		renderUs := uint32(args[1].Int())
 		seq := uint32(args[2].Int())
 		_ = sendCtrl(ctrlMetrics, decodeUs, renderUs, seq)
+		return true
+	}))
+
+	// LABSOFT_setFrontEnd(channel 0|1, muxStep 0..3, ac bool): drives the DG409 gain step and
+	// the AC/DC relay of one oscilloscope channel on the Pi. Returns false if the socket is closed.
+	js.Global().Set("LABSOFT_setFrontEnd", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) < 3 || !socketReady() {
+			return false
+		}
+		channel := args[0].Int()
+		step := args[1].Int()
+		if channel < 0 || channel > 1 || step < 0 || step > 3 {
+			return false
+		}
+		flags := uint32(0)
+		if args[2].Truthy() {
+			flags = 1
+		}
+		_ = sendCtrl(ctrlFrontend, uint32(channel), uint32(step), flags)
 		return true
 	}))
 
@@ -425,6 +447,9 @@ func emitServerStatus(buf []byte) {
 	if len(buf) >= statusFrameRNDISSize && features&wsFeatRNDIS != 0 {
 		status.Set("rndisTxBps", binary.BigEndian.Uint32(buf[56:60]))
 		status.Set("rndisRxBps", binary.BigEndian.Uint32(buf[60:64]))
+	}
+	if len(buf) >= statusFrameFrontendSize && features&wsFeatFrontend != 0 {
+		status.Set("frontend", binary.BigEndian.Uint32(buf[64:68]))
 	}
 
 	ingest := js.Global().Get("ingestServerStatus")

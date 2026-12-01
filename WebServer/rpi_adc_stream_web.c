@@ -54,6 +54,12 @@
 //   Status: WS_STATUS_FRAME (ADCC opcode STATUS) server -> client ACK/hello
 //           v0.58+: trailing requested_rate + achieved_rate (WS_FEAT_RATE_DETAIL)
 //           v0.62+: trailing rndis_tx_bps + rndis_rx_bps (WS_FEAT_RNDIS, Pi net stats)
+//           v0.67+: trailing frontend word (WS_FEAT_FRONTEND, see below)
+//   FRONTEND (opcode 7, client -> server): oscilloscope analog front end, one channel per frame
+//           sample_rate = channel (0 = CH1, 1 = CH2)
+//           sample_count = DG409 mux step 0..3 (total input-to-ADC gain x2, x0.5, x0.25, x0.125)
+//           flags bit 0 = coupling (0 = DC, 1 = AC)
+//           The server replies with a STATUS frame whose frontend word reports the applied state.
 
 
 #include <stdint.h>
@@ -73,7 +79,7 @@
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
 
-#define VERSION "0.66"
+#define VERSION "0.67"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -284,6 +290,7 @@ int fifo_fd;
 #define WS_FEAT_METRICS         0x20u
 #define WS_FEAT_RATE_DETAIL     0x40u   /* STATUS has requested_rate + achieved_rate */
 #define WS_FEAT_RNDIS           0x80u   /* STATUS has rndis_tx_bps + rndis_rx_bps */
+#define WS_FEAT_FRONTEND        0x100u  /* STATUS has frontend word; FRONTEND opcode accepted */
 #define WS_STATUS_FLAG_DMA      0x2u
 #define WS_STATUS_FLAG_SINGLE   0x4u
 #define WS_STATUS_FLAG_PWM_HYBRID 0x8u
@@ -333,6 +340,7 @@ typedef struct __attribute__((packed)) {
     uint32_t achieved_rate;    /* measured batch rate from last capture (v0.58+) */
     uint32_t rndis_tx_bps;     /* server->client link bytes/s (usb0/eth TX, v0.62+) */
     uint32_t rndis_rx_bps;     /* client->server link bytes/s (usb0/eth RX, v0.62+) */
+    uint32_t frontend;         /* applied front end state, see fe_status_word() (v0.67+) */
 } WS_STATUS_FRAME;
 
 enum {
@@ -341,8 +349,31 @@ enum {
     WS_CTRL_SET = 3,
     WS_CTRL_RTT = 4,
     WS_CTRL_STATUS = 5,
-    WS_CTRL_METRICS = 6   /* client -> server: decode/render timing for last ADCS frame */
+    WS_CTRL_METRICS = 6,  /* client -> server: decode/render timing for last ADCS frame */
+    WS_CTRL_FRONTEND = 7  /* client -> server: channel coupling + DG409 gain step */
 };
+
+/*
+ * Oscilloscope analog front end (see docs/Oscilloscope_Hardware.md).
+ * Pins are BCM numbers on the 40-pin header J4 of the oscilloscope board.
+ *   DG409 (U5 = CH1, U6 = CH2): address A0, A1 pick the gain/attenuation step.
+ *   Reed relays (U9 = CH1, U10 = CH2): coil between +5 V and the GPIO pin, so the coil is
+ *   energised (DC coupling) by driving the pin LOW and released (AC coupling, signal through
+ *   the series capacitor) by turning the pin into a floating input. Never drive these pins high.
+ * Pull-up/down registers are deliberately left alone (gpio_pull() in rpi_dma_utils.c does not
+ * address the right pin).
+ */
+#define FE_CHANNELS     2
+#define FE_MUX_STEPS    4
+#define FE_COUPLING_DC  0
+#define FE_COUPLING_AC  1
+#define FE_DEFAULT_MUX  1   /* x0.5 total gain: +-5 V input range at the +-2.5 V ADC span */
+
+static const int fe_mux_pin[FE_CHANNELS][2] = {{27, 22}, {23, 24}};   /* {A0, A1} */
+static const int fe_relay_pin[FE_CHANNELS] = {14, 15};
+static volatile uint8_t fe_mux[FE_CHANNELS];
+static volatile uint8_t fe_coupling[FE_CHANNELS];
+static int fe_ready;
 
 #define WS_MAX_PAYLOAD (sizeof(WS_DATA_HDR) + (MAX_SAMPS * sizeof(uint32_t)) + sizeof(WS_DATA_TRAILER))
 
@@ -1842,6 +1873,91 @@ static void net_update_rates(void)
     }
 }
 
+static void fe_apply_mux(unsigned chan, unsigned step)
+{
+    gpio_out(fe_mux_pin[chan][0], step & 1u);
+    gpio_out(fe_mux_pin[chan][1], (step >> 1) & 1u);
+    fe_mux[chan] = (uint8_t)step;
+}
+
+static void fe_apply_coupling(unsigned chan, unsigned coupling)
+{
+    int pin = fe_relay_pin[chan];
+
+    if (coupling == FE_COUPLING_AC)
+        gpio_mode(pin, GPIO_IN);           /* release the coil: AC coupled */
+    else
+    {
+        gpio_out(pin, 0);                  /* latch low before the pin becomes an output */
+        gpio_mode(pin, GPIO_OUT);          /* energise the coil: DC coupled */
+    }
+    fe_coupling[chan] = (uint8_t)coupling;
+}
+
+/* Put both channels in the power-on state: DC coupling, /2 step. Call after map_devices(). */
+static void fe_init(void)
+{
+    unsigned chan;
+
+    for (chan = 0; chan < FE_CHANNELS; chan++)
+    {
+        fe_apply_mux(chan, FE_DEFAULT_MUX);
+        gpio_mode(fe_mux_pin[chan][0], GPIO_OUT);
+        gpio_mode(fe_mux_pin[chan][1], GPIO_OUT);
+        fe_apply_coupling(chan, FE_COUPLING_DC);
+    }
+    fe_ready = 1;
+    printf("Front end: CH1 mux GPIO%d/%d relay GPIO%d, CH2 mux GPIO%d/%d relay GPIO%d (DC, step %d)\n",
+           fe_mux_pin[0][0], fe_mux_pin[0][1], fe_relay_pin[0],
+           fe_mux_pin[1][0], fe_mux_pin[1][1], fe_relay_pin[1], FE_DEFAULT_MUX);
+}
+
+/* Release the relay coils on exit so the board is left in a known state (AC path, coils off). */
+static void fe_release(void)
+{
+    unsigned chan;
+
+    if (!fe_ready)
+        return;
+    for (chan = 0; chan < FE_CHANNELS; chan++)
+        gpio_mode(fe_relay_pin[chan], GPIO_IN);
+    fe_ready = 0;
+}
+
+/*
+ * STATUS frontend word (host order):
+ *   bits 0-1 CH1 mux step, bit 2 CH1 AC coupling, bits 4-5 CH2 mux step, bit 6 CH2 AC coupling,
+ *   bit 31 set when the front end GPIO is initialised.
+ */
+static uint32_t fe_status_word(void)
+{
+    uint32_t w = 0;
+    unsigned chan;
+
+    if (!fe_ready)
+        return 0;
+    for (chan = 0; chan < FE_CHANNELS; chan++)
+        w |= ((uint32_t)(fe_mux[chan] & 3u) | ((fe_coupling[chan] ? 1u : 0u) << 2)) << (chan * 4);
+    return w | 0x80000000u;
+}
+
+static void fe_handle_frame(uint32_t chan, uint32_t step, uint32_t flags)
+{
+    uint32_t coupling = (flags & 1u) ? FE_COUPLING_AC : FE_COUPLING_DC;
+
+    if (!fe_ready || chan >= FE_CHANNELS || step >= FE_MUX_STEPS)
+    {
+        fprintf(stderr, "FRONTEND ignored: channel=%u step=%u flags=0x%x\n", chan, step, flags);
+        return;
+    }
+    if (fe_mux[chan] != step)
+        fe_apply_mux(chan, step);
+    if (fe_coupling[chan] != coupling)
+        fe_apply_coupling(chan, coupling);
+    fprintf(stderr, "FRONTEND CH%u: mux step %u, %s coupling\n", chan + 1, step,
+            coupling == FE_COUPLING_AC ? "AC" : "DC");
+}
+
 static void ws_fill_status(WS_STATUS_FRAME *st)
 {
     uint32_t flags = 0;
@@ -1872,7 +1988,8 @@ static void ws_fill_status(WS_STATUS_FRAME *st)
     st->max_samps = htonl(MAX_SAMPS);
     st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS |
                          WS_FEAT_SINGLE_DEFAULT | WS_FEAT_PWM_HYBRID | WS_FEAT_METRICS |
-                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS);
+                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS | WS_FEAT_FRONTEND);
+    st->frontend = htonl(fe_status_word());
     st->requested_rate = htonl(ws_requested_rate);
     st->achieved_rate = htonl(ws_achieved_rate);
     net_update_rates();
@@ -1954,6 +2071,12 @@ static void ws_handle_control_frame(struct lws *wsi, WS_CLIENT_STATE *ps,
             pthread_mutex_lock(&ws_ctrl_mu);
             ws_last_rtt_1e4_ms = rate;
             pthread_mutex_unlock(&ws_ctrl_mu);
+            break;
+        case WS_CTRL_FRONTEND:
+            fe_handle_frame(rate, count, flags);
+            if (ps)
+                ps->need_status = 1;
+            lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_METRICS:
             dg_client_decode_us = rate;
@@ -2487,6 +2610,7 @@ int main(int argc, char *argv[])
     map_devices();
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
     signal(SIGINT, terminate);
+    fe_init();
     pwm_apply_sample_rate(sample_rate);
     f = init_spi((int)spi_freq_hz);
     spi_freq_actual = (uint32_t)f;
@@ -3033,6 +3157,7 @@ void terminate(int sig)
 
     dg_close_log();
     ws_stop();
+    fe_release();
 
     adc_pwm_hybrid_pace_stop();
     if (hw_dma_channels_live)

@@ -1169,6 +1169,7 @@ function ingestServerStatus(status) {
       typeof performance !== "undefined" ? performance.now() : Date.now();
   }
   setLiveVrefFromMilliVolts(serverMetrics.vrefMv);
+  syncFrontEndFromStatus(status);
   syncSamplingRateFieldLimits();
   onCaptureRateChanged(prevAppliedRate, serverMetrics.appliedRate);
   const firstSync =
@@ -1516,8 +1517,85 @@ function rawAdcVoltsFrom12(adc12) {
   return adc12 * adcToVolts;
 }
 
-function physicalVolts(rawAdcVolts) {
-  return rawAdcVolts - dcOffsetVolts;
+// ---------------------------------------------------------------------------
+// Analog front end (see WebServer/docs/Oscilloscope_Hardware.md)
+//
+// Each channel has a DG409 gain step (hardware input-to-ADC gain) and an AC/DC relay, both
+// driven by the Pi through the FRONTEND control frame. The scaling labels are the nominal gain
+// from the input to the ADC: the 510k/510k input attenuator (0.5) times the mux stage, which is
+// x4 (U3B gain stage), x1, x0.5 or x0.25 (dividers 1/2, 1/4, 1/8 followed by the x2 stage U3A).
+// x1 is kept from the earlier UI and uses the same hardware step as x0.5.
+// Input volts = (ADC volts - mid-scale - zero offset) / (nominal gain * gain correction).
+// ---------------------------------------------------------------------------
+const FRONTEND_STEPS = {
+  "x2": { mux: 0, gain: 2 },
+  "x1": { mux: 1, gain: 0.5 },
+  "x0.5": { mux: 1, gain: 0.5 },
+  "x0.25": { mux: 2, gain: 0.25 },
+  "x0.125": { mux: 3, gain: 0.125 }
+};
+const FRONTEND_DEFAULT_LABEL = "x0.5";
+const FRONTEND_CAL_STORAGE_KEY = "labsoft.frontend.calibration.v1";
+// Status word from the server (bits 0-1 mux, bit 2 AC for CH1; bits 4-6 for CH2; bit 31 valid).
+const FRONTEND_STATUS_VALID = 0x80000000;
+
+function makeDefaultFrontEndCal() {
+  const perChannel = () => {
+    const table = {};
+    Object.keys(FRONTEND_STEPS).forEach((label) => {
+      table[label] = { offsetVolts: 0, gain: 1 };
+    });
+    return table;
+  };
+  return { bypass: false, ch1: perChannel(), ch2: perChannel() };
+}
+
+function loadFrontEndCal() {
+  const cal = makeDefaultFrontEndCal();
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(FRONTEND_CAL_STORAGE_KEY) || "null");
+    if (stored && typeof stored === "object") {
+      cal.bypass = !!stored.bypass;
+      ["ch1", "ch2"].forEach((ch) => {
+        Object.keys(FRONTEND_STEPS).forEach((label) => {
+          const entry = stored[ch] && stored[ch][label];
+          if (entry && Number.isFinite(entry.offsetVolts) && Number.isFinite(entry.gain) && entry.gain > 0) {
+            cal[ch][label] = { offsetVolts: entry.offsetVolts, gain: entry.gain };
+          }
+        });
+      });
+    }
+  } catch {
+    // Unavailable or corrupt storage: use the defaults.
+  }
+  return cal;
+}
+
+const frontEndCal = loadFrontEndCal();
+const frontEndState = {
+  ch1: { label: FRONTEND_DEFAULT_LABEL, ac: false, offsetVolts: 0, voltsScale: 1 / 0.5 },
+  ch2: { label: FRONTEND_DEFAULT_LABEL, ac: false, offsetVolts: 0, voltsScale: 1 / 0.5 }
+};
+let frontEndLastResendMs = 0;
+
+function recomputeFrontEndConversion() {
+  ["ch1", "ch2"].forEach((ch) => {
+    const state = frontEndState[ch];
+    if (frontEndCal.bypass) {
+      state.offsetVolts = 0;
+      state.voltsScale = 1;
+      return;
+    }
+    const cal = frontEndCal[ch][state.label];
+    state.offsetVolts = cal.offsetVolts;
+    state.voltsScale = 1 / (FRONTEND_STEPS[state.label].gain * cal.gain);
+  });
+}
+recomputeFrontEndConversion();
+
+function physicalVolts(rawAdcVolts, useCh2) {
+  const fe = useCh2 ? frontEndState.ch2 : frontEndState.ch1;
+  return (rawAdcVolts - dcOffsetVolts - fe.offsetVolts) * fe.voltsScale;
 }
 const wglp = new WebglPlotBundle.WebglPlot(canvas);
 const gridMajorColor = "rgba(190, 194, 200, 0.32)";
@@ -1540,12 +1618,14 @@ const scopeCursor = { active: false, fraction: 0.5 };
 
 const ch1Controls = {
   enable: document.getElementById("Ch1_Enable"),
+  coupling: document.getElementById("Ch1_Coupling"),
   scale: document.getElementById("Scaling_Input_1"),
   range: document.getElementById("Range_Input_1"),
   offset: document.getElementById("V_Offset_Input_1")
 };
 const ch2Controls = {
   enable: document.getElementById("Ch2_Enable"),
+  coupling: document.getElementById("Ch2_Coupling"),
   scale: document.getElementById("Scaling_Input_2"),
   range: document.getElementById("Range_Input_2"),
   offset: document.getElementById("V_Offset_Input_2")
@@ -1969,7 +2049,7 @@ function adc12FromRaw(raw, useCh2) {
 
 function unpackSampleVolts(frameView, index, useCh2) {
   const raw = frameView.getUint32(16 + index * 4, false);
-  return physicalVolts(rawAdcVoltsFrom12(adc12FromRaw(raw, useCh2)));
+  return physicalVolts(rawAdcVoltsFrom12(adc12FromRaw(raw, useCh2)), useCh2);
 }
 
 function detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed) {
@@ -2265,8 +2345,8 @@ function ingestWebSocketFrame(arrayBuffer) {
     const raw = frameView.getUint32(baseOffset + i * 4, false);
     const adc1 = adc12FromRaw(raw, false);
     const adc2 = adc12FromRaw(raw, true);
-    nextFrameBuffer.ch1[i] = physicalVolts(rawAdcVoltsFrom12(adc1));
-    nextFrameBuffer.ch2[i] = physicalVolts(rawAdcVoltsFrom12(adc2));
+    nextFrameBuffer.ch1[i] = physicalVolts(rawAdcVoltsFrom12(adc1), false);
+    nextFrameBuffer.ch2[i] = physicalVolts(rawAdcVoltsFrom12(adc2), true);
   }
 
   nextFrameBuffer.length = effectiveRender;
@@ -2464,7 +2544,7 @@ function interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, 
 }
 
 // Map physical input volts to WebGL Y (-1..+1). Range (V/div) sets the graticule;
-// Scaling multiplies trace amplitude; Vertical Offset pans the trace.
+// Vertical Offset pans the trace. cfg.scale stays 1 (the Scaling select drives the hardware).
 function voltsToY(physicalV, cfg) {
   const scale = cfg && Number.isFinite(cfg.scale) && cfg.scale > 0 ? cfg.scale : 1;
   const offset = cfg && Number.isFinite(cfg.offset) ? cfg.offset : 0;
@@ -2534,15 +2614,6 @@ function updateTriggerOverlay() {
   syncNoneTriggerUi();
 }
 
-// Scaling option value is the trace multiplier (x0.25 … x4).
-function parseScale(value) {
-  if (!value) {
-    return 1;
-  }
-  const numeric = parseFloat(String(value).trim().replace("x", ""));
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
-}
-
 function parseVolts(value) {
   if (!value) {
     return 0;
@@ -2576,7 +2647,9 @@ function updateChannelConfig(cfg, controls, fallbackVPerDiv) {
     cfg.offset = 0;
     return;
   }
-  cfg.scale = parseScale(controls.scale.value);
+  // The Scaling select is a hardware gain step now (see frontEndState); samples are already in
+  // input volts, so the trace itself is not multiplied.
+  cfg.scale = 1;
   cfg.vPerDiv = parseVolts(controls.range.value) || fallbackVPerDiv;
   cfg.offset = parseVolts(controls.offset.value);
 }
@@ -2910,8 +2983,163 @@ function refreshConfig() {
   updateTriggerOverlay();
 }
 
-if (ch1Controls.scale) ch1Controls.scale.addEventListener("change", refreshConfig);
-if (ch2Controls.scale) ch2Controls.scale.addEventListener("change", refreshConfig);
+// --- Front end: coupling relay + DG409 gain step ---------------------------------------------
+function frontEndControls(chKey) {
+  return chKey === "ch2" ? ch2Controls : ch1Controls;
+}
+
+function frontEndExpectedWord(chKey) {
+  const fe = frontEndState[chKey];
+  const nibble = FRONTEND_STEPS[fe.label].mux | (fe.ac ? 4 : 0);
+  return chKey === "ch2" ? nibble << 4 : nibble;
+}
+
+function sendFrontEnd(chKey) {
+  if (typeof window.LABSOFT_setFrontEnd !== "function") {
+    return false;
+  }
+  const fe = frontEndState[chKey];
+  try {
+    return !!window.LABSOFT_setFrontEnd(chKey === "ch2" ? 1 : 0, FRONTEND_STEPS[fe.label].mux, fe.ac);
+  } catch {
+    return false;
+  }
+}
+
+function readFrontEndFromUi(chKey) {
+  const controls = frontEndControls(chKey);
+  const fe = frontEndState[chKey];
+  const label = controls.scale ? controls.scale.value : FRONTEND_DEFAULT_LABEL;
+  fe.label = FRONTEND_STEPS[label] ? label : FRONTEND_DEFAULT_LABEL;
+  fe.ac = !!(controls.coupling && controls.coupling.classList.contains("active"));
+  recomputeFrontEndConversion();
+}
+
+function applyFrontEndFromUi(chKey) {
+  readFrontEndFromUi(chKey);
+  sendFrontEnd(chKey);
+}
+
+// Called with every server STATUS. The server keeps the front end state in GPIO only, so after a
+// server restart (or a reconnect) it is back at DC / x0.5: push the UI state again if they differ.
+function syncFrontEndFromStatus(status) {
+  if (!status || !Number.isFinite(status.frontend) || (status.frontend & FRONTEND_STATUS_VALID) === 0) {
+    return;
+  }
+  const word = status.frontend & 0x77;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (now - frontEndLastResendMs <= 1500) {
+    return;
+  }
+  ["ch1", "ch2"].forEach((chKey) => {
+    const mask = chKey === "ch2" ? 0x70 : 0x07;
+    if ((word & mask) !== frontEndExpectedWord(chKey)) {
+      frontEndLastResendMs = now;
+      sendFrontEnd(chKey);
+    }
+  });
+}
+
+function setupFrontEndControls(chKey) {
+  const controls = frontEndControls(chKey);
+  if (controls.scale) {
+    controls.scale.addEventListener("change", function () {
+      applyFrontEndFromUi(chKey);
+      refreshConfig();
+      refreshDisplayFromLastFrame();
+    });
+  }
+  if (controls.coupling) {
+    controls.coupling.addEventListener("click", function () {
+      const ac = !controls.coupling.classList.contains("active");
+      controls.coupling.classList.toggle("active", ac);
+      controls.coupling.setAttribute("aria-pressed", ac ? "true" : "false");
+      applyFrontEndFromUi(chKey);
+      resetTriggerState();
+    });
+  }
+  readFrontEndFromUi(chKey);
+}
+setupFrontEndControls("ch1");
+setupFrontEndControls("ch2");
+
+// Console helpers for calibration, e.g. with the input shorted to ground at the current step:
+//   LABSOFT_frontEnd.calibrateZero(1)         // CH1 zero offset for the selected step
+//   LABSOFT_frontEnd.setGainCorrection(1, 1.02)
+//   LABSOFT_frontEnd.setBypass(true)          // ADC fed directly: no gain or offset correction
+function saveFrontEndCal() {
+  try {
+    window.localStorage.setItem(FRONTEND_CAL_STORAGE_KEY, JSON.stringify(frontEndCal));
+  } catch {
+    // Storage unavailable: the correction applies until the page is reloaded.
+  }
+}
+
+function frontEndChannelKey(channel) {
+  return Number(channel) === 2 ? "ch2" : "ch1";
+}
+
+function afterFrontEndCalChange() {
+  recomputeFrontEndConversion();
+  refreshConfig();
+  refreshDisplayFromLastFrame();
+  saveFrontEndCal();
+}
+
+function averageAdcVoltsFromLastFrame(useCh2) {
+  const bytes = lastIngestedFrameBytes;
+  if (!bytes || bytes.byteLength < 16) {
+    return NaN;
+  }
+  const view = new DataView(bytes);
+  const count = Math.min(view.getUint32(8, false), Math.floor((bytes.byteLength - 16) / 4));
+  if (count <= 0) {
+    return NaN;
+  }
+  let sum = 0;
+  for (let i = 0; i < count; i++) {
+    sum += adc12FromRaw(view.getUint32(16 + i * 4, false), useCh2);
+  }
+  return rawAdcVoltsFrom12(sum / count);
+}
+
+window.LABSOFT_frontEnd = {
+  state: frontEndState,
+  calibration: frontEndCal,
+  steps: FRONTEND_STEPS,
+  // Zero offset (ADC volts) for the channel's current step; call with the input at 0 V.
+  calibrateZero(channel) {
+    const chKey = frontEndChannelKey(channel);
+    const measured = averageAdcVoltsFromLastFrame(chKey === "ch2");
+    if (!Number.isFinite(measured)) {
+      return NaN;
+    }
+    frontEndCal[chKey][frontEndState[chKey].label].offsetVolts = measured - dcOffsetVolts;
+    afterFrontEndCalChange();
+    return frontEndCal[chKey][frontEndState[chKey].label].offsetVolts;
+  },
+  // Gain correction for the channel's current step; measure a known input voltage first.
+  setGainCorrection(channel, gain) {
+    const chKey = frontEndChannelKey(channel);
+    if (!(Number.isFinite(gain) && gain > 0)) {
+      return false;
+    }
+    frontEndCal[chKey][frontEndState[chKey].label].gain = gain;
+    afterFrontEndCalChange();
+    return true;
+  },
+  setBypass(bypass) {
+    frontEndCal.bypass = !!bypass;
+    afterFrontEndCalChange();
+  },
+  resetCalibration() {
+    const fresh = makeDefaultFrontEndCal();
+    frontEndCal.bypass = fresh.bypass;
+    frontEndCal.ch1 = fresh.ch1;
+    frontEndCal.ch2 = fresh.ch2;
+    afterFrontEndCalChange();
+  }
+};
 setupScopeField(ch1Controls.range, refreshConfig);
 setupScopeField(ch1Controls.offset, refreshConfig);
 setupScopeField(ch2Controls.range, refreshConfig);
