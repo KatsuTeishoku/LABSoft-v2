@@ -117,8 +117,8 @@
 
   function adc12FromHalf(half) {
     const h = half & 0xffff;
-    if ((h & 3) === 0 && h >= 0x1000) return (h >> 2) & 0xfff;
-    return h & 0xfff;
+    // MISO is one bit late through the NAND mux at 12.5 MHz: half = raw12 << 1.
+    return (h >> 1) & 0xfff;
   }
 
   function adc12ToVolts(code, scaling, vOff) {
