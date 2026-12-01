@@ -82,14 +82,19 @@ function resizeScopeIfNeeded(forceLineRebuild = false) {
 syncScopeCanvasSize();
 
 const MAX_SAMPLE_COUNT = 2000;
-// Max sample rate (Hz) = floor(SPI ADC clock Hz / 32), e.g. 20 MHz → 625000 Hz.
+// One dual sample needs 32 SCLK plus a DMA/PWM overhead allowance (server default
+// -X 1250 ns).  Running at SPI/32 exactly leaves no time for the DMA chain and the
+// capture stalls, so the max is 1e9 / (32e9/f_sclk + overhead), e.g. 12.5 MHz -> ~281 kHz.
+// The server reports the exact attainable value (PWM-quantized) and wins when smaller.
 const SPI_SAMPLE_RATE_DIVISOR = 32;
+const SPI_DMA_OVERHEAD_NS = 1250;
 
 function maxSampleRateForSpiClockHz(spiClockHz) {
   if (!(spiClockHz > 0)) {
     return 0;
   }
-  return Math.floor(spiClockHz / SPI_SAMPLE_RATE_DIVISOR);
+  const periodNs = (SPI_SAMPLE_RATE_DIVISOR * 1e9) / spiClockHz + SPI_DMA_OVERHEAD_NS;
+  return Math.floor(1e9 / periodNs);
 }
 
 function getConfiguredSpiClockHz() {
@@ -156,11 +161,13 @@ function formatSamplingRate(rate) {
   if (!Number.isFinite(rate) || rate <= 0) {
     return "0 Hz";
   }
+  // Keep enough digits that SPI-derived maxima round-trip exactly,
+  // e.g. 390625 -> "390.625 kHz", 1302083 -> "1.302083 MHz".
   if (rate >= 1000000) {
-    return `${formatNumber(rate / 1000000)} MHz`;
+    return `${Number((rate / 1000000).toFixed(6))} MHz`;
   }
   if (rate >= 1000) {
-    return `${formatNumber(rate / 1000)} kHz`;
+    return `${Number((rate / 1000).toFixed(3))} kHz`;
   }
   return `${formatNumber(rate)} Hz`;
 }
@@ -348,10 +355,13 @@ function onCaptureRateChanged(prevRate, newRate) {
 
 function getMaxRateHz() {
   const spi = getConfiguredSpiClockHz();
+  const serverMax = serverMetrics.maxRate > 0 ? serverMetrics.maxRate : 0;
   if (spi > 0) {
-    return maxSampleRateForSpiClockHz(spi);
+    const estimate = maxSampleRateForSpiClockHz(spi);
+    // The Pi's real limit (from its own -K clock) can only be lower than the UI estimate.
+    return serverMax > 0 ? Math.min(estimate, serverMax) : estimate;
   }
-  return serverMetrics.maxRate > 0 ? serverMetrics.maxRate : 0;
+  return serverMax;
 }
 
 function syncSamplingRateFieldLimits() {
@@ -362,7 +372,7 @@ function syncSamplingRateFieldLimits() {
   const maxHz = getMaxRateHz();
   if (maxHz > 0) {
     input.dataset.max = String(maxHz);
-    input.title = `Type a rate up to ${formatSamplingRate(maxHz)} (SPI ÷ ${SPI_SAMPLE_RATE_DIVISOR}). 0 Hz stops the plot.`;
+    input.title = `Type a rate up to ${formatSamplingRate(maxHz)} (SPI clock limit incl. DMA overhead). 0 Hz stops the plot.`;
   } else {
     input.removeAttribute("data-max");
     input.title = "Type any rate in Hz, kHz, or MHz. 0 Hz stops the plot.";
@@ -414,6 +424,12 @@ function getDisplayRateHz() {
   const maxRate = getMaxRateHz();
   // Achievable request: keep Time/div and x-axis tied to the slider.
   if (requested > 0 && maxRate > 0 && requested <= maxRate) {
+    // The Pi paces a rate its PWM divider can make (within ~2-3% of the request);
+    // draw the axis for the rate it really applied once that is known.
+    const applied = getAppliedRateHz();
+    if (applied > 0 && ratesAgree(applied, requested, 0.05)) {
+      return applied;
+    }
     return requested;
   }
   const applied = getAppliedRateHz();
@@ -605,13 +621,11 @@ function getServerSetRateHz() {
     return 0;
   }
   const maxRate = getMaxRateHz();
-  const applied = getAppliedRateHz();
   if (maxRate > 0 && requested > maxRate) {
     return maxRate;
   }
-  if (applied > 0 && requested > applied * 1.02) {
-    return applied;
-  }
+  // Do not clamp to the currently applied rate: that blocked every increase
+  // after the server had stepped down (e.g. 2 kHz -> 200 kHz sent 2 kHz again).
   return requested;
 }
 
@@ -1924,10 +1938,38 @@ function updateTriggerSliderRange() {
   }
 }
 
+// MISO bits arrive late through the NAND mux, so each 16-bit half is raw12 << (2 - delay).
+// Measured at 12.5 MHz SCLK: shift 1.  The server reports its shift in the ADCS trailer
+// "reserved" word (bit 8 = valid, bits 1:0 = shift); older servers send 0 -> keep default 1.
+const ADC_BIT_SHIFT_DEFAULT = 1;
+let adcBitShift = ADC_BIT_SHIFT_DEFAULT;
+
+function readAdcShiftFromFrame(frameView) {
+  const packetCount = frameView.getUint32(8, false);
+  const trailerOff = 16 + packetCount * 4;
+  if (frameView.byteLength < trailerOff + 32) {
+    return ADC_BIT_SHIFT_DEFAULT;
+  }
+  if (frameView.getUint32(trailerOff, false) !== 0x41444354) {
+    return ADC_BIT_SHIFT_DEFAULT;
+  }
+  const reserved = frameView.getUint32(trailerOff + 28, false);
+  if ((reserved & 0x100) === 0) {
+    return ADC_BIT_SHIFT_DEFAULT;
+  }
+  const shift = reserved & 3;
+  return shift <= 2 ? shift : ADC_BIT_SHIFT_DEFAULT;
+}
+
+function adc12FromRaw(raw, useCh2) {
+  return useCh2
+    ? (((raw & 0xFFFF) >> adcBitShift) & 0x0FFF)
+    : (((raw >>> 16) >> adcBitShift) & 0x0FFF);
+}
+
 function unpackSampleVolts(frameView, index, useCh2) {
   const raw = frameView.getUint32(16 + index * 4, false);
-  const adc12 = useCh2 ? (((raw & 0xFFFF) >> 2) & 0x0FFF) : ((raw >> 18) & 0x0FFF);
-  return physicalVolts(rawAdcVoltsFrom12(adc12));
+  return physicalVolts(rawAdcVoltsFrom12(adc12FromRaw(raw, useCh2)));
 }
 
 function detectEdgeCrossing(previousSample, sample, slope, thresholdVolts, lowerBand, upperBand, armed) {
@@ -2086,6 +2128,7 @@ function ingestWebSocketFrame(arrayBuffer) {
     lastPacketSampleRate = packetSampleRate;
   }
 
+  adcBitShift = readAdcShiftFromFrame(frameView);
   const packetCount = frameView.getUint32(8, false);
   const configuredAcquisitionCount = getAcquisitionSampleCount();
   const nominalRenderCount = Math.min(packetCount, configuredAcquisitionCount, getVisibleSampleCount());
@@ -2220,8 +2263,8 @@ function ingestWebSocketFrame(arrayBuffer) {
   const baseOffset = 16 + startIndex * 4;
   for (let i = 0; i < copyCount; i++) {
     const raw = frameView.getUint32(baseOffset + i * 4, false);
-    const adc1 = (raw >> 18) & 0x0FFF;
-    const adc2 = ((raw & 0xFFFF) >> 2) & 0x0FFF;
+    const adc1 = adc12FromRaw(raw, false);
+    const adc2 = adc12FromRaw(raw, true);
     nextFrameBuffer.ch1[i] = physicalVolts(rawAdcVoltsFrom12(adc1));
     nextFrameBuffer.ch2[i] = physicalVolts(rawAdcVoltsFrom12(adc2));
   }
@@ -2972,10 +3015,39 @@ function setupScopeField(input, onCommit, fieldOptions) {
     return num;
   }
 
+  // Rate field: the valid steps are the canonical ones below the SPI-derived
+  // maximum, plus the exact maximum (SPI clock / 32) as the top step.
+  function getActiveSteps() {
+    if (kind !== "rate") {
+      return steps;
+    }
+    const maxHz = getMaxRateHz();
+    if (!(maxHz > 0)) {
+      return steps;
+    }
+    // Canonical steps up to 100 kHz, then 10 kHz increments, then the exact maximum.
+    const list = steps.filter((entry) => entry.num <= 100000 && entry.num < maxHz);
+    for (let hz = 110000; hz < maxHz; hz += 10000) {
+      list.push({ label: formatSamplingRate(hz), num: hz });
+    }
+    list.push({ label: formatSamplingRate(maxHz), num: maxHz });
+    return list;
+  }
+
   function clampTyped() {
     const num = scopeFieldToNumber(kind, input.value);
     if (!Number.isFinite(num)) {
       return num;
+    }
+    if (kind === "rate") {
+      // parseSamplingRate already clamps to the SPI maximum; show the exact value.
+      const maxHz = getMaxRateHz();
+      if (maxHz > 0 && num === maxHz) {
+        const label = formatSamplingRate(maxHz);
+        if (input.value.trim() !== label) {
+          input.value = label;
+        }
+      }
     }
     const clamped = Math.min(clampMax, Math.max(clampMin, num));
     if (hasLinear) {
@@ -3036,28 +3108,29 @@ function setupScopeField(input, onCommit, fieldOptions) {
       commit();
       return;
     }
-    if (steps.length === 0) {
+    const list = getActiveSteps();
+    if (list.length === 0) {
       return;
     }
     let targetIndex;
     if (!Number.isFinite(current)) {
-      targetIndex = direction > 0 ? 0 : steps.length - 1;
+      targetIndex = direction > 0 ? 0 : list.length - 1;
     } else {
-      let currentIndex = steps.findIndex((entry) => Math.abs(entry.num - current) < 1e-9);
+      let currentIndex = list.findIndex((entry) => Math.abs(entry.num - current) < 1e-9);
       if (currentIndex === -1) {
-        currentIndex = findCanonicalStepIndex(current, steps);
+        currentIndex = findCanonicalStepIndex(current, list);
       }
       if (direction > 0) {
-        targetIndex = steps[currentIndex].num <= current + 1e-9
-          ? Math.min(steps.length - 1, currentIndex + 1)
+        targetIndex = list[currentIndex].num <= current + 1e-9
+          ? Math.min(list.length - 1, currentIndex + 1)
           : currentIndex;
       } else {
-        targetIndex = steps[currentIndex].num >= current - 1e-9
+        targetIndex = list[currentIndex].num >= current - 1e-9
           ? Math.max(0, currentIndex - 1)
           : currentIndex;
       }
     }
-    input.value = steps[targetIndex].label;
+    input.value = list[targetIndex].label;
     markValidity();
     commit();
   }
@@ -3539,6 +3612,10 @@ syncTimePerDivFromRate();
 if (acquisitionControls.spiClock) {
   if (Number.isFinite(window.LABSOFT_SPI_CLOCK_HZ) && window.LABSOFT_SPI_CLOCK_HZ > 0) {
     acquisitionControls.spiClock.value = String(Math.round(window.LABSOFT_SPI_CLOCK_HZ));
+  } else {
+    // No preset: use the dropdown's selected (default 12.5 MHz) as the client rate limit.
+    const initialSpiHz = parseInt(acquisitionControls.spiClock.value, 10);
+    window.LABSOFT_SPI_CLOCK_HZ = Number.isFinite(initialSpiHz) && initialSpiHz > 0 ? initialSpiHz : 0;
   }
   acquisitionControls.spiClock.addEventListener("change", applySpiClockSelectionFromUi);
 }

@@ -224,19 +224,23 @@
 
             <p>SPI clock</p>
             <select name="spi_clock_select" id="spi_clock_select"
-                title="Max sample rate = SPI frequency ÷ 32">
-                <option value="">Auto (device STATUS maxRate)</option>
-                <option value="12500000">12.5 MHz (max 390625 Hz)</option>
-                <option value="15625000">15.625 MHz (max 488281 Hz)</option>
-                <option value="20000000">20 MHz (max 625000 Hz)</option>
+                title="Max sample rate = 1 / (32 SPI clocks + DMA overhead). The Pi's own -K clock sets the real limit.">
+                <option value="12500000" selected>12.500 MHz (default)</option>
+                <option value="13888889">13.889 MHz</option>
+                <option value="15625000">15.625 MHz</option>
+                <option value="17857143">17.857 MHz</option>
+                <option value="20833333">20.833 MHz</option>
+                <option value="25000000">25.000 MHz</option>
+                <option value="31250000">31.250 MHz</option>
+                <option value="41666667">41.667 MHz</option>
             </select>
 
             <p>Sampling Rate</p>
             <input type="text" inputmode="text" name="sampling_rate" id="sampling_rate"
                 class="scope_field" value="40 kHz" autocomplete="off"
-                title="Limited to SPI clock ÷ 32 when SPI clock is selected"
+                title="Limited by the selected SPI clock and the Pi's reported maximum"
                 data-min="0"
-                data-step-values="0 Hz,6.67 Hz,16.67 Hz,40 Hz,100 Hz,200 Hz,400 Hz,1 kHz,2 kHz,4 kHz,10 kHz,20 kHz,40 kHz,60 kHz,80 kHz,100 kHz,150 kHz,200 kHz,250 kHz,300 kHz,400 kHz,500 kHz,625 kHz,750 kHz"
+                data-step-values="0 Hz,6.67 Hz,16.67 Hz,40 Hz,100 Hz,200 Hz,400 Hz,1 kHz,2 kHz,4 kHz,10 kHz,20 kHz,40 kHz,60 kHz,80 kHz,100 kHz,150 kHz,200 kHz,250 kHz,300 kHz,400 kHz,500 kHz,625 kHz,750 kHz,1 MHz,1.25 MHz"
                 data-field-kind="rate">
         </div>
 
