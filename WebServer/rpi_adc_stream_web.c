@@ -22,8 +22,15 @@
 //   -M 4  per-sample timing: DG4 (-P polled SPI) or DG4H (-H hardware SPI-DMA)
 //   Equations reference (LaTeX for PPT): docs/dg_gather_equations.md
 //   -K <Hz>  SPI clock (default 1 MHz; clamped 10 kHz .. theoretical max SCLK = SPI_core/2)
-//   -R <Hz>  target rate; applied min(request, hw_max=SPI/32). Locks rate vs WebClient SET when set.
-//   -Y <Hz>  PWM pacing clock (default 1 MHz; auto-doubles up to 4 MHz when -R needs pwm_range>=4)
+//   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it unless -Z.
+//   -Z       lock -R: ignore WebClient sample-rate changes (fixed-rate experiments)
+//   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 1250)
+//   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: automatic from -K
+//            (1 up to 12.5 MHz, 0 for 16.5 .. 21.5 MHz); see adc_shift_for_clock()
+//   -Q <start> <stop> <step>  offline rate sweep (needs -H): captures -N samples (default 2000) x5 at
+//            each rate WITHOUT the hw-max clamp and prints glitches / bad frames / achieved rate.
+//            Feed a sine or DC (not a square wave).  e.g. -H -K 12500000 -Q 200000 300000 10000
+//   -Y <Hz>  PWM pacing clock (default 1 MHz; auto-doubles up to 2 MHz so pwm_range stays >= 16)
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
 // sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000 -M 3 -E ws.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
@@ -75,7 +82,8 @@
 #define PWM_FREQ_DEFAULT    1000000
 #define PWM_PACE_MIN_RANGE  2
 #define PWM_PACE_MIN_DUTY   1
-#define PWM_PACE_AUTO_MAX   4000000
+#define PWM_PACE_AUTO_MAX   2000000   /* 2 MHz: 250 MHz / 125 is exact (4 MHz would need 62.5) */
+#define PWM_PACE_TARGET_RANGE 16u     /* aim for a range >= 16 so adjacent rates differ by <= ~6% */
 #define PWM_VALUE           2
 
 // ADC sample size (4 bytes for dual ADC in one 32-bit transfer)
@@ -87,20 +95,35 @@
 
 // Definitions for 2 bytes per ADC sample (12-bit ADS7883)
 // ADS7883 frame: 0 + D11..D0 + 00 (12 data bits, 2 trailing zeros in 16-bit SPI word).
-// On this board the 16-bit MISO half is often 0x07xx (12-bit in bits 11:0), not 0x2xxx
-// (value<<2).  Blind >>2 reads ~500 for 2.5 V (~0.6 V).  Use adc12_from_spi_half().
+// Each MISO bit passes through two 74HC00 gates (SDO -> mux -> MISO), so the data
+// arrives late by an amount that depends on SCLK.  At 12.5 MHz it is one bit late:
+// half = raw12 << 1, bits 15:13 = 0 and bit 0 = 0.  This shift is fixed per SPI clock,
+// so use a fixed shift (adc_bit_shift) instead of guessing per sample.  Measured on
+// hardware at -K 12500000 with 2.5 V in: raw half 0x0FA6 -> code 2003 (shift 1).
+// Override with -J <0|1|2>.  The WebClient gets the same shift via the ADCS trailer.
+#define ADC_BIT_SHIFT_DEFAULT   1u
+static uint32_t adc_bit_shift = ADC_BIT_SHIFT_DEFAULT;
+static int adc_bit_shift_set;       /* -J given: do not pick the shift from the SPI clock */
+
+/*
+ * Decode shift for an SPI clock.  The data lags by d (about 96 to 110 ns for the two ADCs) and
+ * the number of whole bits it lags is k = round(d / T_bit), so J = 2 - k.  From the -Q sweeps:
+ *   <= 12.5 MHz  : k = 1 (J = 1)            [10.4 MHz is the best centred, 12.5 MHz the weakest]
+ *   13 .. 16 MHz : k flips between 1 and 2 (unstable, no good shift)
+ *   17 .. 21 MHz : k = 2 (J = 0)            [17.857 MHz is the best centred]
+ *   about 25 MHz : k flips between 2 and 3 (unstable)
+ *   >= 31 MHz    : k >= 3, the last data bit spills into the next word (not decodable)
+ */
+static uint32_t adc_shift_for_clock(uint32_t spi_hz)
+{
+    if (spi_hz >= 16500000u && spi_hz <= 21500000u)
+        return(0u);
+    return(ADC_BIT_SHIFT_DEFAULT);
+}
 
 static inline uint16_t adc12_from_spi_half(uint16_t half)
 {
-    /*
-     * Three layouts seen on this board:
-     *  0x2xxx + bottom bits clear — ADS7883 wire (raw12 << 2): use >>2
-     *  0x1xxx + bottom bits clear — legacy buffer pack (raw12 << 2): use >>2
-     *  0x0xxx — raw12 in bits 11:0 (e.g. 0x0701 @ ~2.2 V): use & 0xFFF
-     */
-    if ((half & 3u) == 0 && half >= 0x1000u)
-        return (uint16_t)((half >> 2) & 0x0FFFu);
-    return (uint16_t)(half & 0x0FFFu);
+    return (uint16_t)((half >> adc_bit_shift) & 0x0FFFu);
 }
 
 #define ADC_RAW_VAL(d)  adc12_from_spi_half((uint16_t)(d))
@@ -189,6 +212,9 @@ static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
 static uint32_t spi_freq_hz = DEFAULT_SPI_FREQ_HZ;     /* requested (-K) */
 static uint32_t spi_freq_actual = DEFAULT_SPI_FREQ_HZ; /* measured after init_spi */
 static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAMPLE;
+/* DMA/PWM allowance added to one 32-clock SPI frame when computing the max rate (-X <ns>).
+ * 1000 ns allowed 266.7 kHz at 12.5 MHz, which glitched on hardware; 1250 ns caps it at 250 kHz. */
+static uint32_t hw_overhead_ns = 1250;
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -333,7 +359,9 @@ int ws_print;
 int ws_target_fps = 15;
 int ws_target_fps_set;
 int sample_rate_set;
-uint32_t cli_sample_rate;       /* -R value; WebClient SET rate ignored when sample_rate_set */
+uint32_t cli_sample_rate;       /* -R value (initial rate; locked against WebClient SET only with -Z) */
+int rate_locked;                /* -Z: ignore WebClient SET rate and keep -R fixed */
+static uint32_t sweep_start, sweep_stop, sweep_step;   /* -Q: offline rate sweep (0 = off) */
 int ws_single;
 int ws_force_dma;
 int ws_force_single;
@@ -464,6 +492,7 @@ int adc_stream_ws_dma(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_pwm_hybrid(MEM_MAP *mp, int nsamp);
 int adc_stream_ws_single(int nsamp);
 static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp);
+static void hw_rate_sweep(uint32_t start, uint32_t stop, uint32_t step);
 void dma_wait(int chan);
 void do_streaming(MEM_MAP *mp, char *vals, int maxlen, int nsamp);
 int create_fifo(char *fname);
@@ -621,7 +650,13 @@ static uint32_t pwm_paced_rate_hz(uint32_t freq_hz, uint32_t range)
     return((freq_hz * 2u) / range);
 }
 
-static void pwm_apply_sample_rate(uint32_t rate)
+/*
+ * Choose the PWM clock and range for a target rate.  The range is rounded to
+ * the nearest integer (the old code truncated, which could pace FASTER than the
+ * request: 390625 Hz -> range 5 -> 400 kHz, shorter than one 32-clock SPI frame,
+ * and the DMA chain stalled).
+ */
+static void pwm_plan(uint32_t rate, uint32_t *freq_out, uint32_t *range_out)
 {
     uint32_t freq = pwm_freq_hz;
     uint32_t range;
@@ -634,17 +669,55 @@ static void pwm_apply_sample_rate(uint32_t rate)
         while (freq < PWM_PACE_AUTO_MAX)
         {
             range = (freq * 2u) / rate;
-            if (range >= 4u)
+            if (range >= PWM_PACE_TARGET_RANGE)
                 break;
             freq *= 2u;
         }
-        pwm_freq_hz = freq;
     }
 
-    range = (pwm_freq_hz * 2u) / rate;
+    range = (freq * 2u + rate / 2u) / rate;
     if (range < PWM_PACE_MIN_RANGE)
         range = PWM_PACE_MIN_RANGE;
+    *freq_out = freq;
+    *range_out = range;
+}
+
+/* Rate the PWM will really pace for 'rate', never above 'limit' (0 = no limit). */
+static uint32_t pwm_quantize_rate(uint32_t rate, uint32_t limit)
+{
+    uint32_t freq, range;
+
+    pwm_plan(rate, &freq, &range);
+    while (limit > 0 && (freq * 2u) / range > limit)
+        range++;
+    return((freq * 2u) / range);
+}
+
+static void pwm_apply_sample_rate(uint32_t rate)
+{
+    uint32_t freq, range;
+
+    pwm_plan(rate, &freq, &range);
+    if (!pwm_freq_set)
+        pwm_freq_hz = freq;
     pwm_range = range;
+}
+
+/*
+ * Safe maximum dual-sample rate for an SPI clock: one sample needs 32 SCLK
+ * (32e9 / f_sclk ns) plus a DMA/PWM overhead allowance (-X, default 1000 ns).
+ * Rounded down to a rate the PWM can actually pace.
+ */
+static uint32_t hw_compute_max_rate(uint32_t spi_hz)
+{
+    uint64_t period_ns;
+    uint32_t raw;
+
+    if (spi_hz == 0)
+        return(1);
+    period_ns = ((uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000000ull) / spi_hz + hw_overhead_ns;
+    raw = (uint32_t)(1000000000ull / period_ns);
+    return(pwm_quantize_rate(raw, raw));
 }
 
 static void pwm_log_config(uint32_t rate)
@@ -1529,8 +1602,9 @@ static void ws_print_batch(const uint32_t *samples, const uint32_t *exec_times,
 static uint32_t ws_clamp_applied_rate(uint32_t rate)
 {
     if (rate > hw_max_sample_rate)
-        return(hw_max_sample_rate);
-    return(rate);
+        rate = hw_max_sample_rate;
+    /* Report the rate the PWM really paces (not the raw request). */
+    return(pwm_quantize_rate(rate, hw_max_sample_rate));
 }
 
 static uint32_t ws_measure_achieved_rate(uint32_t nsamp, uint32_t batch_us)
@@ -1571,7 +1645,7 @@ static void ws_apply_settings_now(uint32_t rate, uint32_t count, uint32_t flags,
 
     if (rate > 0)
     {
-        if (from_client && sample_rate_set)
+        if (from_client && rate_locked)
         {
             ws_requested_rate = rate;
             if (verbose)
@@ -1588,9 +1662,26 @@ static void ws_apply_settings_now(uint32_t rate, uint32_t count, uint32_t flags,
                 rate_changed = 1;
             sample_rate = applied;
             ws_next_sample_rate = applied;
-            if (rate > applied)
-                fprintf(stderr, "SET rate %u clamped to hardware max %u Hz (-K for higher SPI)\n",
-                        rate, applied);
+            if (rate != applied)
+            {
+                /* The WebClient re-sends its SET with every ping, so log each (request, applied)
+                 * pair only once instead of on every ping. */
+                static uint32_t logged_req, logged_applied;
+
+                if (rate != logged_req || applied != logged_applied)
+                {
+                    logged_req = rate;
+                    logged_applied = applied;
+                    if (rate > hw_max_sample_rate)
+                        fprintf(stderr,
+                                "SET rate %u clamped to hardware max %u Hz (-K for higher SPI)\n",
+                                rate, applied);
+                    else
+                        fprintf(stderr,
+                                "SET rate %u -> %u Hz (nearest rate the PWM pacing can produce)\n",
+                                rate, applied);
+                }
+            }
             else if (verbose)
                 fprintf(stderr, "SET rate %u applied (matches request)\n", applied);
         }
@@ -1985,6 +2076,9 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 
                     if (have && slot)
                     {
+                        /* Real drop: this client skipped frames between last_seq and seq. */
+                        if (ps->last_seq != 0 && seq > ps->last_seq + 1)
+                            ws_drop_total += seq - ps->last_seq - 1;
                         memcpy(&buf[LWS_PRE], slot->data, slot->len);
                         n = slot->len;
                         slot_publish_us = slot->publish_done_us;
@@ -2127,12 +2221,7 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     ws_publish_seq++;
     slot = &ws_ring[(ws_publish_seq - 1) % WS_RING_SLOTS];
 
-    /* If overwriting a slot that some clients may not have read, count a drop. */
-    if (slot->len > 0 && slot->seq != 0 &&
-        ws_publish_seq > WS_RING_SLOTS &&
-        slot->seq <= ws_publish_seq - WS_RING_SLOTS)
-        ws_drop_total++;
-
+    /* Drops are counted per client in the send path (frames a client skipped). */
     memcpy(slot->data, &hdr, sizeof(hdr));
     off = sizeof(hdr);
     for (i = 0; i < count; i++)
@@ -2149,7 +2238,8 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
     tr.flags = htonl(flags);
     tr.period_ns = htonl(period_ns);
     tr.vref_mv = htonl(WS_VREF_MV);
-    tr.reserved = htonl(0);
+    /* reserved: bit 8 = shift valid, bits 1:0 = MISO decode shift (WebClient reads this) */
+    tr.reserved = htonl(0x100u | (adc_bit_shift & 3u));
     memcpy(slot->data + off, &tr, sizeof(tr));
     off += sizeof(tr);
 
@@ -2271,6 +2361,42 @@ int main(int argc, char *argv[])
             case 'V':                   // -V: verbose mode (display hex data)
                 verbose = 1;
                 break;
+            case 'Z':                   // -Z: lock -R; ignore WebClient sample-rate changes
+                rate_locked = 1;
+                break;
+            case 'X':                   // -X <ns>: DMA overhead per sample used for the max rate
+                if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
+                {
+                    fprintf(stderr, "Error: -X requires nanoseconds (e.g. -X 1000)\n");
+                    exit(1);
+                }
+                hw_overhead_ns = (uint32_t)atoi(argv[++args]);
+                break;
+            case 'Q':                   // -Q <start> <stop> <step>: offline sample-rate sweep
+                if (args >= argc - 3 || !isdigit((int)argv[args+1][0]) ||
+                    !isdigit((int)argv[args+2][0]) || !isdigit((int)argv[args+3][0]))
+                {
+                    fprintf(stderr, "Error: -Q requires <start_hz> <stop_hz> <step_hz>\n");
+                    exit(1);
+                }
+                sweep_start = (uint32_t)atoi(argv[++args]);
+                sweep_stop  = (uint32_t)atoi(argv[++args]);
+                sweep_step  = (uint32_t)atoi(argv[++args]);
+                if (sweep_start < 1000 || sweep_stop < sweep_start || sweep_step == 0)
+                {
+                    fprintf(stderr, "Error: -Q needs start >= 1000, stop >= start, step > 0\n");
+                    exit(1);
+                }
+                break;
+            case 'J':                   // -J <0|1|2>: MISO bit delay (right shift) for ADC decode
+                if (args>=argc-1 || !isdigit((int)argv[args+1][0]) || atoi(argv[args+1]) > 2)
+                {
+                    fprintf(stderr, "Error: -J requires 0, 1 or 2\n");
+                    exit(1);
+                }
+                adc_bit_shift = (uint32_t)atoi(argv[++args]);
+                adc_bit_shift_set = 1;
+                break;
             case 'M':                   // -M: data gather CSV mode (1|2|3|4)
                 if (args>=argc-1 || !isdigit((int)argv[args+1][0]))
                     fprintf(stderr, "Error: -M requires mode 1, 2, 3, or 4\n");
@@ -2364,7 +2490,17 @@ int main(int argc, char *argv[])
     pwm_apply_sample_rate(sample_rate);
     f = init_spi((int)spi_freq_hz);
     spi_freq_actual = (uint32_t)f;
-    hw_max_sample_rate = spi_freq_actual / SPI_CLKS_PER_DUAL_SAMPLE;
+    if (!adc_bit_shift_set)
+        adc_bit_shift = adc_shift_for_clock(spi_freq_actual);
+    printf("ADC decode shift J=%u (%s)\n", adc_bit_shift,
+           adc_bit_shift_set ? "-J" : "auto from the SPI clock");
+    if (spi_freq_actual > 12600000u && spi_freq_actual < 16500000u)
+        fprintf(stderr, "Note: SPI %u Hz sits where the ADC data flips between 1 and 2 bits late; "
+                "expect glitches. Use <= 12.5 MHz or 17.857 MHz.\n", spi_freq_actual);
+    else if (spi_freq_actual > 21500000u)
+        fprintf(stderr, "Note: SPI %u Hz is above 21.5 MHz; the ADC data is 3+ bits late and cannot "
+                "be decoded with -J 0..2.\n", spi_freq_actual);
+    hw_max_sample_rate = hw_compute_max_rate(spi_freq_actual);
     printf("SPI core clock: %u Hz (theoretical max SCLK %u Hz)\n",
            spi_clock_hz, rpi_spi_theoretical_max_hz());
     if (spi_freq_actual != spi_freq_hz)
@@ -2395,6 +2531,17 @@ int main(int argc, char *argv[])
     if (show_buffer_info)
         disp_buffer_info(sample_count);
     
+    if (sweep_step)
+    {
+        if (!hw_dma)
+        {
+            fprintf(stderr, "Error: -Q requires -H (hardware DMA)\n");
+            terminate(0);
+        }
+        hw_rate_sweep(sweep_start, sweep_stop, sweep_step);
+        terminate(0);
+    }
+
     if (testmode)
     {
         uint16_t p1, p2;
@@ -3622,6 +3769,344 @@ static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
     }
 }
 
+/*
+ * -Q offline rate sweep.  For each rate the PWM pacing is programmed directly (the hw-max
+ * clamp is bypassed on purpose, so the sweep can cross the limit), then SWEEP_REPS blocks are
+ * captured with the same -H DMA chain the WebServer uses.  Three independent checks:
+ *   oowin     : a 16-bit SPI half has bits set outside the expected 12-bit window
+ *               (leading/trailing zeros of the ADS7883 frame).  Reported as a warning with an
+ *               above/below breakdown: those bits are discarded by the decode, so they do not
+ *               change the value; they show how marginal the bit alignment is.
+ *   glitch    : a single sample far from the line through its neighbours (|x[i-1]-2x[i]+x[i+1]|
+ *               above 64 + 8*median); needs a smooth input (sine/triangle/DC), not a square wave.
+ *   rate      : measured block rate vs the rate the PWM should pace (> 5% off = chain stalled).
+ */
+#define SWEEP_REPS          5
+#define SWEEP_RATE_TOL_PCT  5
+#define SWEEP_GLITCH_MIN    64u
+#define SWEEP_SKIP          2       /* ignore the first samples of each block */
+
+static int sweep_cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+    return (x > y) - (x < y);
+}
+
+/* Bit 0 of the result: bits set ABOVE the 12-bit window; bit 1: bits set BELOW it.
+ * Neither changes the decoded value by itself (decode keeps only the window), so these are an
+ * alignment-quality indicator, not a hard failure. */
+static int sweep_bad_half_s(uint16_t half, uint32_t s)
+{
+    int r = 0;
+
+    if ((uint32_t)half & ~((1u << (12u + s)) - 1u) & 0xFFFFu)
+        r |= 1;
+    if ((uint32_t)half & (((1u << s) - 1u) & 0xFFFFu))
+        r |= 2;
+    return(r);
+}
+
+#define sweep_bad_half(h)   sweep_bad_half_s((h), adc_bit_shift)
+
+#define SWEEP_NSHIFT        3       /* decode shifts tried by the shift scan: J = 0, 1, 2 */
+
+/* First few glitches of a rate, so we can see WHERE they occur (value near mid-scale 2048?). */
+#define SWEEP_EX_MAX    6
+typedef struct { int ch; uint16_t prev, cur, next; } SWEEP_EX;
+static SWEEP_EX sweep_ex[SWEEP_EX_MAX];
+static int sweep_ex_n;
+
+static uint32_t sweep_count_glitches(const uint16_t *v, int n, int ch)
+{
+    static uint32_t d2[MAX_SAMPS], srt[MAX_SAMPS];
+    int i, m = 0;
+    uint32_t thr, cnt = 0;
+
+    if (n < 8)
+        return(0);
+    for (i = 1; i < n - 1; i++)
+    {
+        int32_t d = (int32_t)v[i-1] - 2 * (int32_t)v[i] + (int32_t)v[i+1];
+
+        d2[m] = (uint32_t)(d < 0 ? -d : d);
+        srt[m] = d2[m];
+        m++;
+    }
+    qsort(srt, (size_t)m, sizeof(srt[0]), sweep_cmp_u32);
+    thr = SWEEP_GLITCH_MIN + 8u * srt[m / 2];
+    for (i = 0; i < m; i++)
+    {
+        /* count each glitch once: only its peak (one bad sample spreads over 3 d2 values) */
+        if (d2[i] > thr && (i == 0 || d2[i] >= d2[i-1]) && (i == m - 1 || d2[i] > d2[i+1]))
+        {
+            if (ch && sweep_ex_n < SWEEP_EX_MAX)
+            {
+                /* d2[i] is centred on sample i+1 */
+                sweep_ex[sweep_ex_n].ch = ch;
+                sweep_ex[sweep_ex_n].prev = v[i];
+                sweep_ex[sweep_ex_n].cur = v[i + 1];
+                sweep_ex[sweep_ex_n].next = v[i + 2];
+                sweep_ex_n++;
+            }
+            cnt++;
+        }
+    }
+    return(cnt);
+}
+
+static void hw_rate_sweep(uint32_t start, uint32_t stop, uint32_t step)
+{
+    static uint16_t a1[MAX_SAMPS], a2[MAX_SAMPS];
+    static uint32_t tot_score[2][SWEEP_NSHIFT];     /* shift scan score over the whole sweep */
+    static uint64_t tot_sum[2][SWEEP_NSHIFT];       /* sum of decoded codes per channel and shift */
+    static uint32_t tot_samples;                    /* samples scanned over the whole sweep */
+    int nsamp = (sample_count >= 16) ? sample_count : 2000;
+    uint64_t frame_ns = (spi_freq_actual > 0) ?
+        (uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000000ull / spi_freq_actual : 0;
+    uint32_t pwm_freq_start = pwm_freq_set ? pwm_freq_hz : PWM_FREQ_DEFAULT;
+    uint32_t r, last_paced = 0, clean_paced = 0, fail_paced = 0;
+    int any_fail = 0, fails_in_row = 0;
+
+    printf("\nRate sweep: SPI %u Hz (32-clock frame %u ns), shift %u, N=%d x %d blocks per rate\n",
+           spi_freq_actual, (uint32_t)frame_ns, adc_bit_shift, nsamp, SWEEP_REPS);
+    printf("Input must be a sine / triangle / DC (a square wave counts as glitches).\n");
+    printf("%9s %9s %5s %9s %7s %9s %9s %4s  %s\n",
+           "req_Hz", "paced_Hz", "pwm_f", "achieved", "rate%", "oowin1/2", "glitch1/2", "tmo",
+           "result");
+
+    for (r = start; r <= stop; r += step)
+    {
+        uint32_t paced, bad1 = 0, bad2 = 0, gl1 = 0, gl2 = 0, tmo = 0;
+        uint32_t hi1 = 0, lo1 = 0, hi2 = 0, lo2 = 0;
+        uint32_t scan_oo[2][SWEEP_NSHIFT] = {{0}}, scan_gl[2][SWEEP_NSHIFT] = {{0}};
+        uint64_t scan_sum[2][SWEEP_NSHIFT] = {{0}};
+
+        sweep_ex_n = 0;
+        uint32_t ach_sum = 0, blocks = 0, ach;
+        int32_t err_pct = 0;
+        int rep, i, s, fail, dma_fail = 0;
+        char why[64];
+
+        if (!pwm_freq_set)
+            pwm_freq_hz = pwm_freq_start;
+        pwm_apply_sample_rate(r);
+        paced = pwm_paced_rate_hz(pwm_freq_hz, pwm_range);
+        if (paced == last_paced)
+            continue;                       /* PWM can't make a different rate for this request */
+        last_paced = paced;
+
+        for (rep = 0; rep < SWEEP_REPS; rep++)
+        {
+            uint32_t batch_us = 0, block_rate = 0;
+            int n = nsamp - SWEEP_SKIP;
+
+            if (!test_hw_dma_block(&vc_mem, nsamp, &batch_us, NULL, NULL, &block_rate,
+                                   NULL, NULL, NULL))
+            {
+                tmo++;
+                continue;
+            }
+            ach_sum += block_rate;
+            blocks++;
+            for (i = 0; i < n; i++)
+            {
+                uint32_t raw = rx_buff[i + SWEEP_SKIP];
+
+                int b1 = sweep_bad_half((uint16_t)(raw >> 16));
+                int b2 = sweep_bad_half((uint16_t)(raw & 0xFFFFu));
+
+                if (b1)
+                    bad1++;
+                if (b1 & 1)
+                    hi1++;
+                if (b1 & 2)
+                    lo1++;
+                if (b2)
+                    bad2++;
+                if (b2 & 1)
+                    hi2++;
+                if (b2 & 2)
+                    lo2++;
+                a1[i] = ADC1_RAW_VAL(raw);
+                a2[i] = ADC2_RAW_VAL(raw);
+            }
+            gl1 += sweep_count_glitches(a1, n, 1);
+            gl2 += sweep_count_glitches(a2, n, 2);
+
+            /* Shift scan: decode the SAME capture with every shift, per channel, so one run per
+             * SPI clock shows which -J is right for each ADC (wrong shifts give out-of-window
+             * bits and huge glitches). */
+            for (s = 0; s < SWEEP_NSHIFT; s++)
+            {
+                for (i = 0; i < n; i++)
+                {
+                    uint32_t raw = rx_buff[i + SWEEP_SKIP];
+                    uint16_t h1 = (uint16_t)(raw >> 16), h2 = (uint16_t)(raw & 0xFFFFu);
+
+                    if (sweep_bad_half_s(h1, (uint32_t)s))
+                        scan_oo[0][s]++;
+                    if (sweep_bad_half_s(h2, (uint32_t)s))
+                        scan_oo[1][s]++;
+                    a1[i] = (uint16_t)((h1 >> s) & 0x0FFFu);
+                    a2[i] = (uint16_t)((h2 >> s) & 0x0FFFu);
+                    scan_sum[0][s] += a1[i];
+                    scan_sum[1][s] += a2[i];
+                }
+                scan_gl[0][s] += sweep_count_glitches(a1, n, 0);
+                scan_gl[1][s] += sweep_count_glitches(a2, n, 0);
+            }
+        }
+
+        tot_samples += blocks * (uint32_t)(nsamp - SWEEP_SKIP);
+        ach = blocks ? ach_sum / blocks : 0;
+        if (paced > 0 && ach > 0)
+            err_pct = (int32_t)(((int64_t)ach - (int64_t)paced) * 100 / (int64_t)paced);
+
+        why[0] = '\0';
+        fail = 0;
+        if (tmo)
+        {
+            strcat(why, " timeout");
+            fail = dma_fail = 1;
+        }
+        if (gl1 + gl2)
+        {
+            strcat(why, " glitch");
+            fail = 1;
+        }
+        if (blocks && (err_pct > SWEEP_RATE_TOL_PCT || err_pct < -SWEEP_RATE_TOL_PCT))
+        {
+            strcat(why, " rate");
+            fail = dma_fail = 1;
+        }
+
+        printf("%9u %9u %5u %9u %6d%% %4u/%-4u %4u/%-4u %4u  %s%s\n",
+               r, paced, pwm_freq_hz / 1000u, ach, (int)err_pct, bad1, bad2, gl1, gl2, tmo,
+               fail ? "FAIL:" : ((bad1 + bad2) ? "ok (align warn)" : "ok"), why);
+        if (bad1 + bad2)
+            printf("%9s  out-of-window bits  ADC1: above=%u below=%u   ADC2: above=%u below=%u\n",
+                   "", hi1, lo1, hi2, lo2);
+        for (i = 0; i < sweep_ex_n; i++)
+            printf("%9s  glitch ADC%d: %4u -> %4u -> %4u  (0x%03X 0x%03X 0x%03X)\n", "",
+                   sweep_ex[i].ch, sweep_ex[i].prev, sweep_ex[i].cur, sweep_ex[i].next,
+                   sweep_ex[i].prev, sweep_ex[i].cur, sweep_ex[i].next);
+        {
+            uint32_t nrate = blocks * (uint32_t)(nsamp - SWEEP_SKIP);
+            int c;
+
+            printf("%9s  shift scan, per J: outwin/glitch@mean-code\n", "");
+            for (c = 0; c < 2; c++)
+            {
+                printf("%9s    ADC%d:", "", c + 1);
+                for (s = 0; s < SWEEP_NSHIFT; s++)
+                    printf("  J%d=%u/%u@%u", s, scan_oo[c][s], scan_gl[c][s],
+                           nrate ? (uint32_t)(scan_sum[c][s] / nrate) : 0u);
+                printf("\n");
+            }
+        }
+        fflush(stdout);
+        for (i = 0; i < 2; i++)
+            for (s = 0; s < SWEEP_NSHIFT; s++)
+            {
+                tot_score[i][s] += scan_oo[i][s] + 100u * scan_gl[i][s];
+                tot_sum[i][s] += scan_sum[i][s];
+            }
+
+        /* The rate limit is about the DMA chain (timeouts / rate error).  Glitches are
+         * statistical and are judged separately, so they must not set the -X suggestion. */
+        if (dma_fail)
+        {
+            if (!any_fail)
+            {
+                any_fail = 1;
+                fail_paced = paced;
+            }
+        }
+        else if (!any_fail)
+            clean_paced = paced;
+
+        /* glitches are statistical, so keep sweeping; only a frozen chain (timeouts) stops it */
+        if (tmo)
+        {
+            if (++fails_in_row >= 2)
+            {
+                printf("Two rates in a row timed out (chain frozen), stopping the sweep.\n");
+                break;
+            }
+        }
+        else
+            fails_in_row = 0;
+    }
+
+    printf("\nSummary (SPI %u Hz):\n", spi_freq_actual);
+    {
+        int ch, sh, best[2] = {-1, -1};
+        uint32_t mean[2][SWEEP_NSHIFT];
+
+        /* A shift can look "clean" on a constant input and still be wrong by a factor of 2
+         * (the value is just halved or doubled).  The inputs here are centred on 2.5 V, so the
+         * mean decoded code must be near mid-scale (2048); shifts far from it are rejected. */
+        for (ch = 0; ch < 2; ch++)
+        {
+            for (sh = 0; sh < SWEEP_NSHIFT; sh++)
+            {
+                mean[ch][sh] = tot_samples ? (uint32_t)(tot_sum[ch][sh] / tot_samples) : 0u;
+                if (mean[ch][sh] < 1536u || mean[ch][sh] > 2560u)
+                    continue;
+                if (best[ch] < 0 || tot_score[ch][sh] < tot_score[ch][best[ch]])
+                    best[ch] = sh;
+            }
+        }
+        printf("  Decode shift scan (score = out-of-window samples + 100 x glitches, lower is "
+               "better; mean must be near 2048 for a 2.5 V-centred input):\n");
+        for (ch = 0; ch < 2; ch++)
+        {
+            printf("    ADC%d:", ch + 1);
+            for (sh = 0; sh < SWEEP_NSHIFT; sh++)
+                printf("  J%d score=%u mean=%u", sh, tot_score[ch][sh], mean[ch][sh]);
+            if (best[ch] < 0)
+            {
+                printf("  -> no shift gives a mid-scale mean (not decodable at this clock)\n");
+                best[ch] = 0;
+            }
+            else
+                printf("  -> best J=%d%s\n", best[ch],
+                       tot_score[ch][best[ch]] > tot_samples / 4u ?
+                           "  (but it is not clean)" : "");
+        }
+        if (best[0] != best[1])
+            printf("  NOTE: ADC1 and ADC2 need different shifts; the server uses one shift for both "
+                   "(-J %u now).\n", adc_bit_shift);
+        else if ((uint32_t)best[0] != adc_bit_shift)
+            printf("  NOTE: both ADCs prefer J=%d but this run used -J %u.\n", best[0], adc_bit_shift);
+    }
+    if (!any_fail)
+    {
+        printf("  No DMA failure (timeout / rate error) up to %u Hz paced.  Raise <stop> to find "
+               "the limit.\n", clean_paced);
+    }
+    else if (clean_paced == 0)
+    {
+        printf("  The first rate already stalled the DMA chain (timeout or rate error).\n");
+    }
+    else
+    {
+        int64_t hi = (int64_t)(1000000000ull / clean_paced) - (int64_t)frame_ns;
+        int64_t lo = (int64_t)(1000000000ull / fail_paced) - (int64_t)frame_ns;
+
+        if (hi < 0)
+            hi = 0;
+        if (lo < 0)
+            lo = 0;
+        printf("  Highest clean rate: %u Hz.  First failing rate: %u Hz.\n", clean_paced, fail_paced);
+        printf("  Any -X from %d to %d ns makes the max exactly %u Hz (now -X %u -> max %u Hz).\n",
+               (int)lo + 1, (int)hi, clean_paced, hw_overhead_ns, hw_max_sample_rate);
+        printf("  Suggested: -X %d  (midpoint).  Keep a margin: the limit drifts with power and "
+               "temperature.\n", (int)((lo + hi) / 2));
+    }
+}
+
 // Wait until a (single) DMA cycle is complete
 void adc_stream_wait(void)
 {
@@ -4113,7 +4598,7 @@ int init_spi(int hz)
         hz = spi_max;
 
     gpio_set(SPI0_CE0_PIN, GPIO_ALT0, GPIO_NOPULL);
-    gpio_set(SPI0_CE1_PIN, GPIO_ALT0, GPIO_NOPULL);
+    /* GPIO7 (SPI0 CE1) is the Digital Circuit Checker BUFFER_OE: never switch it to ALT0. */
     gpio_set(SPI0_MISO_PIN, GPIO_ALT0, GPIO_PULLUP);
     gpio_set(SPI0_MOSI_PIN, GPIO_ALT0, GPIO_NOPULL);
     gpio_set(SPI0_SCLK_PIN, GPIO_ALT0, GPIO_NOPULL);
