@@ -138,6 +138,71 @@ sudo ./rpi_adc_stream_web -W [options]
 
 The authoritative list is the option handling in `main()` in `WebServer/rpi_adc_stream_web.c`.
 
+### Typical run setup
+
+**Hardware**
+
+- Raspberry Pi Zero 2 W with two ADS7883 ADCs (5 V) and the 74HC00 multiplexer on SPI0.
+- Power the Pi from its own 5 V / 2 A supply on `PWR IN`, and use a data-only cable to the PC. Powering it from the PC's USB data port made it drop offline.
+- Test inputs: an Analog Discovery 2 (or any generator) on both channels, for example a 1 kHz sine, 1 V amplitude, 2.5 V offset. Use a sine, triangle or DC signal for rate tests, not a square wave.
+
+**One-time Pi configuration** (`/boot/config.txt`, then reboot)
+
+```text
+core_freq=250
+core_freq_min=250
+enable_uart=0
+```
+
+Also remove `console=serial0,115200` from `/boot/cmdline.txt`. The code assumes a 250 MHz core clock, and the UART pins (GPIO14/15) drive the oscilloscope relays. On this OS the boot files are in `/boot`, not `/boot/firmware`.
+
+**Run the server on the Pi**
+
+```bash
+cd ~/LABSoft-v2-ADC-Module-Only/WebServer
+sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
+```
+
+| Flag | Value used | Meaning |
+|---|---|---|
+| `-W` | | WebSocket streaming for the WebClient |
+| `-H` | | Hardware DMA capture of both ADCs |
+| `-K` | `12500000` | SPI clock 12.5 MHz (default, safe up to 250 kHz) |
+| `-N` | `2000` | Samples per block |
+| `-R` | `200000` | Initial sample rate (200 kHz); the browser can change it |
+
+A healthy start prints:
+
+```text
+ADC decode shift J=1 (auto from the SPI clock)
+SPI clock: 12500000 Hz (hw max dual-sample rate 250000 Hz)
+Capture mode: hardware-DMA (-H demo) | ring=4 | trailer=ADCT | status=ACK
+WebSocket server on port 8080 (subprotocol adc-stream)
+Hardware max sample rate: 250000 Hz (dual ADS7883 @ 12500000 Hz SPI, 32 clocks/sample)
+```
+
+**Open the oscilloscope on the PC**
+
+```bash
+cd WebClient
+python -m http.server 8000
+```
+
+Open <http://localhost:8000/Oscilloscope.html>. Set the **SPI clock** dropdown to the same value as `-K`, then set the sampling rate. A good run shows a clean sine and `Drops: 0` and `Overruns: 0` in the status bar at the bottom.
+
+**Other checks**
+
+- No browser (offline capture, prints decoded values): `sudo ./rpi_adc_stream_web -N 100 -R 20000 -H -K 12500000 -V`
+- Faster option: `-K 17857143` (17.857 MHz, up to 307.7 kHz). Set the browser dropdown to 17.857 MHz as well.
+- Power check after a capture: `vcgencmd get_throttled` should print `throttled=0x0`.
+- Stop the server with `Ctrl+C`.
+
+| Symptom | Likely cause and fix |
+|---|---|
+| Readings about 2x too high | Wrong decode shift: do not force `-J` unless you are testing, and keep `-K` at a tested clock |
+| Single-sample spikes, rising `Drops` or `Overruns` | Rate too high for the clock: lower the sample rate or see the tested table below |
+| Browser cannot connect | Server not running, wrong host in `LABSOFT_WS_URL`, or port 8080 blocked |
+| Rate shown differs from the box | The server rounds to a rate the PWM can make and caps at the hardware max |
 ### Choosing the SPI clock
 
 The SPI clock sets the maximum sample rate. One dual sample (both ADCs) takes 32 SPI clock ticks plus a fixed 1250 ns overhead, and the PWM pacing rounds the result down to a rate it can produce:
