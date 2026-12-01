@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ADC stream metrics client (v0.70)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1rem; max-width: 960px; }
+    fieldset { margin: 0.75rem 0; }
+    label { display: inline-block; min-width: 7rem; }
+    .row { margin: 0.35rem 0; }
+    #log { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap;
+      border: 1px solid #ccc; padding: 0.5rem; height: 12rem; overflow: auto; }
+    .metrics { font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>rpi_adc_stream_web v0.70 client</h1>
+  <div class="row">
+    <label for="wsUrl">WebSocket</label>
+    <input id="wsUrl" size="48" value="ws://lab2pi0host.local:8080/ws" />
+    <button type="button" id="btnConnect">Connect</button>
+    <span id="connState">Disconnected</span>
+  </div>
+  <div class="row">
+    <label for="rate">Sample rate</label>
+    <input id="rate" type="number" value="60000" min="0" step="1000" />
+    <label for="count">Sample count</label>
+    <input id="count" type="number" value="2000" min="0" step="100" />
+    <button type="button" id="btnStart">START</button>
+    <button type="button" id="btnStop">STOP</button>
+    <button type="button" id="btnSet">SET (WANT_ACK)</button>
+    <button type="button" id="btnRtt">RTT</button>
+  </div>
+
+  <fieldset><legend>Channel 0</legend>
+    <div class="row"><label>Enabled</label><input type="checkbox" id="ch0En" checked /></div>
+    <div class="row"><label>Coupling</label><select id="ch0Couple"><option value="0">DC</option><option value="1">AC</option></select></div>
+    <div class="row"><label>Scaling</label><select id="ch0Scale">
+      <option value="0">x2</option><option value="1">x1</option><option value="2" selected>x0.5</option>
+      <option value="3">x0.25</option><option value="4">x0.125</option></select></div>
+    <div class="row"><label>V/div (V)</label><input id="ch0Vdiv" type="number" value="1" step="0.1" /></div>
+    <div class="row"><label>Offset (V)</label><input id="ch0Off" type="number" value="0" step="0.01" /></div>
+  </fieldset>
+  <fieldset><legend>Channel 1</legend>
+    <div class="row"><label>Enabled</label><input type="checkbox" id="ch1En" checked /></div>
+    <div class="row"><label>Coupling</label><select id="ch1Couple"><option value="0">DC</option><option value="1">AC</option></select></div>
+    <div class="row"><label>Scaling</label><select id="ch1Scale">
+      <option value="0">x2</option><option value="1">x1</option><option value="2" selected>x0.5</option>
+      <option value="3">x0.25</option><option value="4">x0.125</option></select></div>
+    <div class="row"><label>V/div (V)</label><input id="ch1Vdiv" type="number" value="1" step="0.1" /></div>
+    <div class="row"><label>Offset (V)</label><input id="ch1Off" type="number" value="0" step="0.01" /></div>
+  </fieldset>
+
+  <div class="metrics" id="statusPanel">STATUS: —</div>
+  <div class="metrics" id="streamPanel">Stream: —</div>
+  <div id="log"></div>
+
+<script>
+(function () {
+  const MAGIC_ADCS = 0x41444353;
+  const MAGIC_ADCC = 0x41444343;
+  const MAGIC_ADCT = 0x41444354;
+  const OP_START = 1, OP_STOP = 2, OP_SET = 3, OP_RTT = 4, OP_STATUS = 5, OP_METRICS = 6, OP_SET_CH = 7;
+  const FLAG_WANT_ACK = 0x8;
+  const FEAT_RATES = 0x40, FEAT_RNDIS = 0x80, FEAT_FRONTEND = 0x100;
+  const TO_UNITY = [0.5, 1, 2, 4, 8];
+  const TO_ACTUAL = [2, 1, 0.5, 0.25, 0.125];
+  const VREF = 5;
+
+  let ws = null;
+  let lastPingMs = 0;
+  let frames = 0;
+  let lastSamplePreview = "";
+
+  function log(msg) {
+    const el = document.getElementById("log");
+    el.textContent = (new Date().toISOString().slice(11, 23) + " " + msg + "\n") + el.textContent.slice(0, 8000);
+  }
+
+  function writeCtrl(view, off, opcode, rate, count, flags) {
+    view.setUint32(off, MAGIC_ADCC, false);
+    view.setUint16(off + 4, 1, false);
+    view.setUint16(off + 6, opcode, false);
+    view.setUint32(off + 8, rate >>> 0, false);
+    view.setUint32(off + 12, count >>> 0, false);
+    view.setUint32(off + 16, flags >>> 0, false);
+  }
+
+  function sendCtrl(opcode, rate, count, flags) {
+    if (!ws || ws.readyState !== 1) return;
+    const buf = new ArrayBuffer(20);
+    writeCtrl(new DataView(buf), 0, opcode, rate, count, flags);
+    ws.send(buf);
+  }
+
+  function voltsToUv(v) {
+    return Math.round(Number(v) * 1e6) | 0;
+  }
+
+  function sendSetCh(ch) {
+    if (!ws || ws.readyState !== 1) return;
+    const p = ch === 0 ? "ch0" : "ch1";
+    const buf = new ArrayBuffer(48);
+    const dv = new DataView(buf);
+    writeCtrl(dv, 0, OP_SET_CH, 0, 0, 0);
+    dv.setUint32(20, ch >>> 0, false);
+    dv.setUint32(24, parseInt(document.getElementById(p + "Couple").value, 10) || 0, false);
+    dv.setUint32(28, parseInt(document.getElementById(p + "Scale").value, 10) || 2, false);
+    dv.setInt32(32, voltsToUv(document.getElementById(p + "Vdiv").value), false);
+    dv.setInt32(36, voltsToUv(document.getElementById(p + "Off").value), false);
+    dv.setUint32(40, document.getElementById(p + "En").checked ? 1 : 0, false);
+    dv.setUint32(44, 0, false); // apply all
+    ws.send(buf);
+    log("SET_CH ch=" + ch);
+  }
+
+  function adc12FromHalf(half) {
+    const h = half & 0xffff;
+    if ((h & 3) === 0 && h >= 0x1000) return (h >> 2) & 0xfff;
+    return h & 0xfff;
+  }
+
+  function adc12ToVolts(code, scaling, vOff) {
+    const k = VREF / 2 / 2047;
+    const sign = (code >> 11) & 1;
+    const mag = code & 0x7ff;
+    let v = mag * k;
+    if (sign === 0) v -= VREF / 2;
+    const s = Math.max(0, Math.min(4, scaling | 0));
+    v *= TO_UNITY[s];
+    v *= TO_ACTUAL[s];
+    v += Number(vOff) || 0;
+    return v;
+  }
+
+  function unpackPacked(p) {
+    return {
+      scaling: p & 7,
+      coupling: (p >> 3) & 1,
+      enabled: ((p >> 4) & 1) !== 0
+    };
+  }
+
+  function applyStatusFromServer(dv, len) {
+    const features = dv.getUint32(44, false);
+    let text = "applied " + dv.getUint32(8, false) + " Hz × " + dv.getUint32(12, false) +
+      " | seq=" + dv.getUint32(20, false) + " drops=" + dv.getUint32(24, false) +
+      " feat=0x" + features.toString(16);
+    if (len >= 56 && (features & FEAT_RATES)) {
+      text += " req=" + dv.getUint32(48, false) + " ach=" + dv.getUint32(52, false);
+    }
+    if (len >= 64 && (features & FEAT_RNDIS)) {
+      text += " rndis tx=" + dv.getUint32(56, false) + " rx=" + dv.getUint32(60, false);
+    }
+    if (len >= 88 && (features & FEAT_FRONTEND)) {
+      const u0 = unpackPacked(dv.getUint32(64, false));
+      const u1 = unpackPacked(dv.getUint32(68, false));
+      syncUiFromPacked(0, u0, dv.getInt32(72, false), dv.getInt32(76, false));
+      syncUiFromPacked(1, u1, dv.getInt32(80, false), dv.getInt32(84, false));
+      text += " | FE ch0 sc=" + u0.scaling + " ch1 sc=" + u1.scaling;
+    }
+    document.getElementById("statusPanel").textContent = "STATUS: " + text;
+  }
+
+  function syncUiFromPacked(ch, u, vdivUv, offUv) {
+    const p = ch === 0 ? "ch0" : "ch1";
+    document.getElementById(p + "En").checked = u.enabled;
+    document.getElementById(p + "Couple").value = String(u.coupling);
+    document.getElementById(p + "Scale").value = String(u.scaling);
+    document.getElementById(p + "Vdiv").value = String(vdivUv / 1e6);
+    document.getElementById(p + "Off").value = String(offUv / 1e6);
+  }
+
+  function onMessage(ev) {
+    const buf = ev.data instanceof ArrayBuffer ? ev.data : null;
+    if (!buf || buf.byteLength < 4) return;
+    const dv = new DataView(buf);
+    const magic = dv.getUint32(0, false);
+    if (magic === MAGIC_ADCC && buf.byteLength >= 20) {
+      const op = dv.getUint16(6, false);
+      if (op === OP_STATUS && buf.byteLength >= 48) {
+        applyStatusFromServer(dv, buf.byteLength);
+        if (lastPingMs > 0) {
+          const rtt = performance.now() - lastPingMs;
+          log("STATUS RTT ~" + rtt.toFixed(1) + " ms");
+          lastPingMs = 0;
+        }
+      }
+      return;
+    }
+    if (magic !== MAGIC_ADCS || buf.byteLength < 16) return;
+    const count = dv.getUint32(8, false);
+    const end = 16 + count * 4;
+    if (buf.byteLength < end) return;
+    frames++;
+    const s0 = adc12FromHalf(dv.getUint32(16, false) >>> 16);
+    const s1 = adc12FromHalf(dv.getUint32(16, false) & 0xffff);
+    const sc0 = parseInt(document.getElementById("ch0Scale").value, 10) || 2;
+    const sc1 = parseInt(document.getElementById("ch1Scale").value, 10) || 2;
+    const v0 = adc12ToVolts(s0, sc0, document.getElementById("ch0Off").value);
+    const v1 = adc12ToVolts(s1, sc1, document.getElementById("ch1Off").value);
+    lastSamplePreview = "raw0=" + s0 + " raw1=" + s1 + " V0=" + v0.toFixed(4) + " V1=" + v1.toFixed(4);
+    document.getElementById("streamPanel").textContent = "Frames: " + frames + " | " + lastSamplePreview;
+    if (buf.byteLength >= end + 32 && dv.getUint32(end, false) === MAGIC_ADCT) {
+      const seq = dv.getUint32(end + 4, false);
+      sendCtrl(OP_METRICS, 0, 0, seq);
+    }
+  }
+
+  function connect() {
+    if (ws) {
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+    const url = document.getElementById("wsUrl").value.trim();
+    ws = new WebSocket(url, ["adc-stream"]);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = function () {
+      document.getElementById("connState").textContent = "Connected";
+      log("open " + url);
+      sendSetCh(0);
+      sendSetCh(1);
+      sendCtrl(OP_START, 0, 0, 0);
+    };
+    ws.onclose = function () {
+      document.getElementById("connState").textContent = "Disconnected";
+      log("closed");
+    };
+    ws.onerror = function () { log("error"); };
+    ws.onmessage = onMessage;
+  }
+
+  function bindFrontend(ch) {
+    ["En", "Couple", "Scale", "Vdiv", "Off"].forEach(function (suffix) {
+      const el = document.getElementById("ch" + ch + suffix);
+      el.addEventListener("change", function () { sendSetCh(ch); });
+      if (el.type === "number") el.addEventListener("input", function () { sendSetCh(ch); });
+    });
+  }
+
+  document.getElementById("btnConnect").onclick = connect;
+  document.getElementById("btnStart").onclick = function () {
+    sendCtrl(OP_START, 0, 0, 0);
+  };
+  document.getElementById("btnStop").onclick = function () {
+    sendCtrl(OP_STOP, 0, 0, 0);
+  };
+  document.getElementById("btnSet").onclick = function () {
+    const rate = parseInt(document.getElementById("rate").value, 10) || 0;
+    const count = parseInt(document.getElementById("count").value, 10) || 0;
+    sendCtrl(OP_SET, rate, count, FLAG_WANT_ACK);
+    sendCtrl(OP_START, 0, 0, 0);
+  };
+  document.getElementById("btnRtt").onclick = function () {
+    lastPingMs = performance.now();
+    sendCtrl(OP_RTT, 0, 0, 0);
+  };
+  bindFrontend(0);
+  bindFrontend(1);
+})();
+</script>
+</body>
+</html>

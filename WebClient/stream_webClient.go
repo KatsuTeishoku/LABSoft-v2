@@ -197,8 +197,8 @@ func parseBatch(msg []byte, printSamples bool, clientTotal *uint32, lastRttMs *f
 		batchStart := time.Now()
 		for i := uint32(0); i < count; i++ {
 			raw := binary.BigEndian.Uint32(msg[16+i*4 : 16+(i+1)*4])
-			adc1Raw := ((raw >> 16) >> 2) & 0x0FFF
-			adc2Raw := ((raw & 0xFFFF) >> 2) & 0x0FFF
+			adc1Raw := adc12FromHalf((raw >> 16) & 0xFFFF)
+			adc2Raw := adc12FromHalf(raw & 0xFFFF)
 			adc1Bin := toBinary12(adc1Raw)
 			adc2Bin := toBinary12(adc2Raw)
 			sampleTime := t0us
@@ -220,6 +220,13 @@ func parseBatch(msg []byte, printSamples bool, clientTotal *uint32, lastRttMs *f
 				sampleTime, buffUsed, *lastRttMs)
 		}
 	}
+}
+
+func adc12FromHalf(half uint32) uint32 {
+	if half&3 == 0 && half >= 0x1000 {
+		return (half >> 2) & 0x0FFF
+	}
+	return half & 0x0FFF
 }
 
 func toBinary12(v uint32) string {

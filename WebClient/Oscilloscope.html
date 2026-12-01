@@ -222,12 +222,21 @@
                 data-step-min="0" data-step-max="2000" data-step="10"
                 data-field-kind="samples">
 
+            <p>SPI clock</p>
+            <select name="spi_clock_select" id="spi_clock_select"
+                title="Max sample rate = SPI frequency ÷ 32">
+                <option value="">Auto (device STATUS maxRate)</option>
+                <option value="12500000">12.5 MHz (max 390625 Hz)</option>
+                <option value="15625000">15.625 MHz (max 488281 Hz)</option>
+                <option value="20000000">20 MHz (max 625000 Hz)</option>
+            </select>
+
             <p>Sampling Rate</p>
             <input type="text" inputmode="text" name="sampling_rate" id="sampling_rate"
                 class="scope_field" value="40 kHz" autocomplete="off"
-                title="Type a value (0-200 kHz), or scroll up/down to step. 0 Hz stops the plot"
-                data-min="0" data-max="200000"
-                data-step-values="0 Hz,6.67 Hz,16.67 Hz,40 Hz,100 Hz,200 Hz,400 Hz,1 kHz,2 kHz,4 kHz,10 kHz,20 kHz,30 kHz,40 kHz,50 kHz,60 kHz,70 kHz,80 kHz,90 kHz,100 kHz,110 kHz,120 kHz,130 kHz,140 kHz,150 kHz,160 kHz,170 kHz,180 kHz,190 kHz,200 kHz"
+                title="Limited to SPI clock ÷ 32 when SPI clock is selected"
+                data-min="0"
+                data-step-values="0 Hz,6.67 Hz,16.67 Hz,40 Hz,100 Hz,200 Hz,400 Hz,1 kHz,2 kHz,4 kHz,10 kHz,20 kHz,40 kHz,60 kHz,80 kHz,100 kHz,150 kHz,200 kHz,250 kHz,300 kHz,400 kHz,500 kHz,625 kHz,750 kHz"
                 data-field-kind="rate">
         </div>
 
@@ -362,7 +371,7 @@
             <script src="wasm_exec.js"></script>
             <script src="wasm-loader.js"></script>
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=66"></script>
+            <script src="Oscilloscope.js?v=78"></script>
 
         </div>
     </div>
