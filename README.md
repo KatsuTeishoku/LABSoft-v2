@@ -66,8 +66,8 @@ sudo ./rpi_adc_stream_web [options]
 ## Development workflow
 
 - **WebClient** is edited on the PC in this repo.
-- **WebServer** is edited on the Raspberry Pi (opened in Cursor over a Samba share). The Pi does not run git.
-- To publish server changes, run `.\sync-webserver.ps1` on the PC. It copies the Pi's source into `WebServer/` (skipping binaries), then commit and push. Use `-DryRun` to preview.
+- **WebServer** is edited on the Raspberry Pi (opened in Cursor over a Samba share). The Pi keeps its own local git history for day-to-day commits; it is a separate repo and is not pushed to GitHub directly.
+- To publish server changes, run `.\sync-webserver.ps1` on the PC. It copies the Pi's source into `WebServer/` (skipping binaries and the Pi's `.git`), then commit and push from the PC. Use `-DryRun` to preview.
 
 Do not edit `WebServer/` on the PC; the next sync will overwrite it.
 
