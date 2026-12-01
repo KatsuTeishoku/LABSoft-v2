@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ADC Stream Metrics Client (ADCS + METRICS)</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f4f4f4; }
+        .panel { background: #fff; padding: 16px; border-radius: 8px; max-width: 900px; margin: auto; }
+        button { padding: 8px 16px; margin: 4px; }
+        #log { font-family: monospace; font-size: 12px; white-space: pre-wrap; max-height: 320px; overflow: auto; background: #111; color: #0f0; padding: 8px; }
+        .ok { color: green; } .err { color: red; }
+        .metrics { font-family: monospace; font-size: 13px; line-height: 1.6; background: #eef; padding: 10px; border-radius: 6px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+<div class="panel">
+    <h1>ADC Stream Metrics Client</h1>
+    <p>Binary ADCS/ADCC v1 + <code>WS_CTRL_METRICS</code> (opcode 6) for decode/render timing.</p>
+    <label>Server: <input id="url" size="40" value="ws://192.168.1.100:8080"></label>
+    <button onclick="connect()">Connect</button>
+    <button onclick="disconnect()">Disconnect</button>
+    <button onclick="sendSet()">Send SET 20kHz / 2000</button>
+    <p>Status: <span id="status" class="err">Disconnected</span></p>
+    <div class="metrics" id="acqInfo">Acquisition: —</div>
+    <p>Last frame: seq=<span id="seq">-</span> decode=<span id="dec">-</span>μs render=<span id="ren">-</span>μs</p>
+    <div id="log"></div>
+</div>
+<script>
+const ADCC_MAGIC = 0x41444343;
+const ADCS_MAGIC = 0x41444353;
+const ADCT_MAGIC = 0x41444354;
+const WS_CTRL_METRICS = 6;
+const WS_CTRL_SET = 3;
+const WS_CTRL_VERSION = 1;
+const WS_FEAT_RATE_DETAIL = 0x40;
+const WS_FEAT_RNDIS = 0x80;
+const FPS_WINDOW_MS = 500;
+
+let ws = null;
+let appliedRate = 0;
+let appliedCount = 0;
+let rndisTxBps = 0;
+let rndisRxBps = 0;
+
+const rxStats = {
+    adcsBytes: 0,
+    totalBytes: 0,
+    frameCount: 0,
+    windowStart: 0,
+    adcsBps: 0,
+    totalBps: 0,
+    fps: 0
+};
+
+function log(msg) {
+    const el = document.getElementById('log');
+    el.textContent = new Date().toISOString() + ' ' + msg + '\n' + el.textContent;
+}
+
+function formatMbps(bps) {
+    return (bps * 8 / 1e6).toFixed(2);
+}
+
+function formatKbps(bps) {
+    return (bps / 1024).toFixed(1);
+}
+
+function theoreticalAdcsBps(rate, count) {
+    if (!rate || !count) return 0;
+    return rate * (4 + 48 / count);
+}
+
+function recordRxStats(adcsLen, totalLen) {
+    const now = performance.now();
+    if (!rxStats.windowStart)
+        rxStats.windowStart = now;
+
+    rxStats.adcsBytes += adcsLen;
+    rxStats.totalBytes += totalLen;
+    rxStats.frameCount++;
+
+    const dt = now - rxStats.windowStart;
+    if (dt >= FPS_WINDOW_MS) {
+        const scale = 1000 / dt;
+        rxStats.adcsBps = rxStats.adcsBytes * scale;
+        rxStats.totalBps = rxStats.totalBytes * scale;
+        rxStats.fps = rxStats.frameCount * scale;
+        rxStats.adcsBytes = 0;
+        rxStats.totalBytes = 0;
+        rxStats.frameCount = 0;
+        rxStats.windowStart = now;
+        updateAcquisitionInfo();
+    }
+}
+
+function updateAcquisitionInfo() {
+    const theory = theoreticalAdcsBps(appliedRate, appliedCount);
+    const util = theory > 0 ? (100 * rxStats.adcsBps / theory).toFixed(0) : '—';
+    let lines = [
+        'Ingest: ' + rxStats.fps.toFixed(1) + ' fps',
+        'WS RX (ADCS): ' + formatMbps(rxStats.adcsBps) + ' Mbps (' + formatKbps(rxStats.adcsBps) + ' KB/s)',
+        'WS RX (total): ' + formatMbps(rxStats.totalBps) + ' Mbps (' + formatKbps(rxStats.totalBps) + ' KB/s)'
+    ];
+    if (appliedRate && appliedCount) {
+        lines.push('Theory ADCS: ' + formatMbps(theory) + ' Mbps (' + formatKbps(theory) + ' KB/s) @ '
+            + appliedRate + ' Hz, N=' + appliedCount + ' (' + util + '% of theory)');
+    }
+    if (rndisTxBps || rndisRxBps) {
+        lines.push('RNDIS TX (server→client): ' + formatMbps(rndisTxBps) + ' Mbps | '
+            + 'RNDIS RX (client→server): ' + formatMbps(rndisRxBps) + ' Mbps');
+    }
+    document.getElementById('acqInfo').textContent = lines.join('\n');
+}
+
+function parseStatus(buf) {
+    const applied = (buf[8]<<24)|(buf[9]<<16)|(buf[10]<<8)|buf[11];
+    const count = (buf[12]<<24)|(buf[13]<<16)|(buf[14]<<8)|buf[15];
+    appliedRate = applied;
+    appliedCount = count;
+
+    if (buf.length >= 56) {
+        const features = (buf[44]<<24)|(buf[45]<<16)|(buf[46]<<8)|buf[47];
+        const maxRate = (buf[36]<<24)|(buf[37]<<16)|(buf[38]<<8)|buf[39];
+        let msg = 'STATUS applied=' + applied + ' count=' + count + ' maxRate=' + maxRate;
+        if (features & WS_FEAT_RATE_DETAIL) {
+            const requested = (buf[48]<<24)|(buf[49]<<16)|(buf[50]<<8)|buf[51];
+            const achieved = (buf[52]<<24)|(buf[53]<<16)|(buf[54]<<8)|buf[55];
+            msg += ' requested=' + requested + ' achieved=' + achieved;
+        }
+        if ((features & WS_FEAT_RNDIS) && buf.length >= 64) {
+            rndisTxBps = (buf[56]<<24)|(buf[57]<<16)|(buf[58]<<8)|buf[59];
+            rndisRxBps = (buf[60]<<24)|(buf[61]<<16)|(buf[62]<<8)|buf[63];
+            msg += ' rndisTx=' + rndisTxBps + ' rndisRx=' + rndisRxBps + ' bps';
+        }
+        log(msg);
+    } else {
+        log('STATUS/ADCC frame ' + buf.length + ' B');
+    }
+    updateAcquisitionInfo();
+}
+
+function connect() {
+    const url = document.getElementById('url').value;
+    ws = new WebSocket(url, 'adc-stream');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+        document.getElementById('status').textContent = 'Connected';
+        document.getElementById('status').className = 'ok';
+        log('Connected');
+    };
+
+    ws.onclose = () => {
+        document.getElementById('status').textContent = 'Disconnected';
+        document.getElementById('status').className = 'err';
+        log('Disconnected');
+    };
+
+    ws.onerror = (e) => log('Error: ' + e);
+
+    ws.onmessage = (ev) => {
+        const t0 = performance.now();
+        const buf = new Uint8Array(ev.data);
+        const totalLen = buf.byteLength;
+        if (buf.length < 16) return;
+
+        const magic = (buf[0]<<24)|(buf[1]<<16)|(buf[2]<<8)|buf[3];
+        if (magic === ADCC_MAGIC) {
+            const opcode = (buf[6]<<8)|buf[7];
+            if (opcode === 5)
+                parseStatus(buf);
+            else {
+                recordRxStats(0, totalLen);
+                log('ADCC ctrl frame opcode=' + opcode + ' len=' + totalLen);
+            }
+            return;
+        }
+        if (magic !== ADCS_MAGIC) return;
+
+        recordRxStats(totalLen, totalLen);
+
+        const count = (buf[8]<<24)|(buf[9]<<16)|(buf[10]<<8)|buf[11];
+        const hdrLen = 16;
+        const sampBytes = count * 4;
+        const t1 = performance.now();
+
+        let seq = 0;
+        const trailerOff = hdrLen + sampBytes;
+        if (buf.length >= trailerOff + 32) {
+            const tm = (buf[trailerOff]<<24)|(buf[trailerOff+1]<<16)|(buf[trailerOff+2]<<8)|buf[trailerOff+3];
+            if (tm === ADCT_MAGIC)
+                seq = (buf[trailerOff+4]<<24)|(buf[trailerOff+5]<<16)|(buf[trailerOff+6]<<8)|buf[trailerOff+7];
+        }
+
+        let vsum = 0;
+        for (let i = 0; i < count; i++) {
+            const off = hdrLen + i * 4;
+            const w = (buf[off]<<24)|(buf[off+1]<<16)|(buf[off+2]<<8)|buf[off+3];
+            const a1 = (w >>> 18) & 0xFFF;
+            const a2 = (w & 0xFFFF) >>> 2;
+            vsum += a1 * 5.0 / 4096 + a2 * 5.0 / 4096;
+        }
+        const t2 = performance.now();
+
+        document.getElementById('seq').textContent = seq;
+        document.getElementById('dec').textContent = Math.round((t1 - t0) * 1000);
+        document.getElementById('ren').textContent = Math.round((t2 - t1) * 1000);
+
+        sendMetrics(seq,
+            Math.round((t1 - t0) * 1000),
+            Math.round((t2 - t1) * 1000));
+
+        if (seq % 10 === 0)
+            log('ADCS seq=' + seq + ' decode=' + Math.round((t1-t0)*1000) + 'us render=' + Math.round((t2-t1)*1000) + 'us');
+    };
+}
+
+function disconnect() {
+    if (ws) ws.close();
+}
+
+function sendCtrl(opcode, rate, count, flags) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const b = new ArrayBuffer(20);
+    const v = new DataView(b);
+    v.setUint32(0, ADCC_MAGIC, false);
+    v.setUint16(4, WS_CTRL_VERSION, false);
+    v.setUint16(6, opcode, false);
+    v.setUint32(8, rate, false);
+    v.setUint32(12, count, false);
+    v.setUint32(16, flags, false);
+    ws.send(b);
+}
+
+function sendSet() {
+    sendCtrl(WS_CTRL_SET, 20000, 2000, 0);
+    log('Sent SET rate=20000 count=2000');
+}
+
+function sendMetrics(seq, decodeUs, renderUs) {
+    sendCtrl(WS_CTRL_METRICS, decodeUs, renderUs, seq >>> 0);
+}
+</script>
+</body>
+</html>

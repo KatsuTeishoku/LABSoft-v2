@@ -2,7 +2,8 @@ const canvas = document.getElementById("my_canvas");
 const gridCanvas = document.getElementById("grid_canvas");
 const acquisitionControls = {
   samples: document.getElementById("number_of_samples"),
-  rate: document.getElementById("sampling_rate")
+  rate: document.getElementById("sampling_rate"),
+  spiClock: document.getElementById("spi_clock_select")
 };
 const acquisitionInfo = document.getElementById("Acquisition_Info");
 const acquisitionSettingsStorageKey = "LABSOFT_ACQUISITION_SETTINGS";
@@ -81,7 +82,35 @@ function resizeScopeIfNeeded(forceLineRebuild = false) {
 syncScopeCanvasSize();
 
 const MAX_SAMPLE_COUNT = 2000;
-const MAX_SAMPLE_RATE = 200000;
+// Max sample rate (Hz) = floor(SPI ADC clock Hz / 32), e.g. 20 MHz → 625000 Hz.
+const SPI_SAMPLE_RATE_DIVISOR = 32;
+
+function maxSampleRateForSpiClockHz(spiClockHz) {
+  if (!(spiClockHz > 0)) {
+    return 0;
+  }
+  return Math.floor(spiClockHz / SPI_SAMPLE_RATE_DIVISOR);
+}
+
+function getConfiguredSpiClockHz() {
+  const hz = window.LABSOFT_SPI_CLOCK_HZ;
+  if (Number.isFinite(hz) && hz > 0) {
+    return hz;
+  }
+  return 0;
+}
+
+function getDefaultSampleRateHz() {
+  const applied = typeof getAppliedRateHz === "function" ? getAppliedRateHz() : 0;
+  if (applied > 0) {
+    return applied;
+  }
+  const configured = window.LABSOFT_SAMPLE_RATE;
+  if (Number.isFinite(configured) && configured > 0) {
+    return configured;
+  }
+  return 40000;
+}
 
 function parseSampleCount(value) {
   const sampleCount = parseInt(value, 10);
@@ -93,12 +122,12 @@ function parseSampleCount(value) {
 
 function parseSamplingRate(value) {
   if (value === undefined || value === null || value === "") {
-    return MAX_SAMPLE_RATE;
+    return getDefaultSampleRateHz();
   }
   const text = String(value).trim().toLowerCase();
   const numeric = parseFloat(text);
   if (!Number.isFinite(numeric)) {
-    return MAX_SAMPLE_RATE;
+    return getDefaultSampleRateHz();
   }
   if (numeric <= 0) {
     // 0 Hz (or below) explicitly stops streaming.
@@ -112,7 +141,15 @@ function parseSamplingRate(value) {
   } else {
     hz = Math.round(numeric);
   }
-  return Math.min(MAX_SAMPLE_RATE, Math.max(0, hz));
+  const hwMax = typeof getMaxRateHz === "function" ? getMaxRateHz() : 0;
+  if (hwMax > 0 && hz > hwMax) {
+    return hwMax;
+  }
+  const softMax = window.LABSOFT_MAX_SAMPLE_RATE;
+  if (Number.isFinite(softMax) && softMax > 0 && hz > softMax) {
+    return softMax;
+  }
+  return Math.max(0, hz);
 }
 
 function formatSamplingRate(rate) {
@@ -217,7 +254,7 @@ function getAcquisitionSampleCount() {
 
 function getSampleRate() {
   const rate = window.LABSOFT_SAMPLE_RATE;
-  return Number.isFinite(rate) ? rate : 200000;
+  return Number.isFinite(rate) ? rate : getDefaultSampleRateHz();
 }
 
 // The device echoes its delivery rate in each frame header (bytes 4-7).
@@ -310,7 +347,53 @@ function onCaptureRateChanged(prevRate, newRate) {
 }
 
 function getMaxRateHz() {
+  const spi = getConfiguredSpiClockHz();
+  if (spi > 0) {
+    return maxSampleRateForSpiClockHz(spi);
+  }
   return serverMetrics.maxRate > 0 ? serverMetrics.maxRate : 0;
+}
+
+function syncSamplingRateFieldLimits() {
+  const input = acquisitionControls.rate;
+  if (!input) {
+    return;
+  }
+  const maxHz = getMaxRateHz();
+  if (maxHz > 0) {
+    input.dataset.max = String(maxHz);
+    input.title = `Type a rate up to ${formatSamplingRate(maxHz)} (SPI ÷ ${SPI_SAMPLE_RATE_DIVISOR}). 0 Hz stops the plot.`;
+  } else {
+    input.removeAttribute("data-max");
+    input.title = "Type any rate in Hz, kHz, or MHz. 0 Hz stops the plot.";
+  }
+}
+
+function applySpiClockSelectionFromUi() {
+  const select = acquisitionControls.spiClock;
+  if (!select) {
+    return;
+  }
+  const raw = select.value.trim();
+  if (!raw) {
+    window.LABSOFT_SPI_CLOCK_HZ = 0;
+  } else {
+    const hz = parseInt(raw, 10);
+    window.LABSOFT_SPI_CLOCK_HZ = Number.isFinite(hz) && hz > 0 ? hz : 0;
+  }
+  syncSamplingRateFieldLimits();
+  if (acquisitionControls.rate && document.activeElement !== acquisitionControls.rate) {
+    const parsed = parseSamplingRate(acquisitionControls.rate.value);
+    const clamped = getMaxRateHz() > 0 ? Math.min(parsed, getMaxRateHz()) : parsed;
+    if (parsed > 0 && clamped !== parsed) {
+      acquisitionControls.rate.value = formatSamplingRate(clamped);
+    }
+  }
+  applyAcquisitionSettings();
+  updateAcquisitionInfo();
+  if (!isStreamStopped()) {
+    scheduleStreamApply();
+  }
 }
 
 function isDisplayZoomMode() {
@@ -501,11 +584,15 @@ function getMaxDisplaySampleCount() {
 
 function applyAcquisitionSettings() {
   const sampleCount = acquisitionControls.samples ? parseSampleCount(acquisitionControls.samples.value) : 2000;
-  const sampleRate = acquisitionControls.rate ? parseSamplingRate(acquisitionControls.rate.value) : 200000;
+  const sampleRate = acquisitionControls.rate
+    ? parseSamplingRate(acquisitionControls.rate.value)
+    : getDefaultSampleRateHz();
 
   window.LABSOFT_SAMPLE_COUNT = sampleCount;
   window.LABSOFT_SAMPLE_RATE = sampleRate;
-  window.LABSOFT_SAMPLE_RATE_LABEL = acquisitionControls.rate ? acquisitionControls.rate.value : "200 kHz";
+  window.LABSOFT_SAMPLE_RATE_LABEL = acquisitionControls.rate
+    ? acquisitionControls.rate.value
+    : formatSamplingRate(getDefaultSampleRateHz());
   window.LABSOFT_DISPLAY_SAMPLES = computeDisplaySampleCount(sampleCount);
   updateServerSetGlobals();
 }
@@ -752,7 +839,9 @@ function saveAcquisitionSettings() {
   try {
     const payload = {
       samples: window.LABSOFT_SAMPLE_COUNT || 2000,
-      rateLabel: window.LABSOFT_SAMPLE_RATE_LABEL || (acquisitionControls.rate ? acquisitionControls.rate.value : "200 kHz")
+      rateLabel:
+        window.LABSOFT_SAMPLE_RATE_LABEL ||
+        (acquisitionControls.rate ? acquisitionControls.rate.value : formatSamplingRate(getDefaultSampleRateHz()))
     };
     window.localStorage.setItem(acquisitionSettingsStorageKey, JSON.stringify(payload));
   } catch {
@@ -1066,6 +1155,7 @@ function ingestServerStatus(status) {
       typeof performance !== "undefined" ? performance.now() : Date.now();
   }
   setLiveVrefFromMilliVolts(serverMetrics.vrefMv);
+  syncSamplingRateFieldLimits();
   onCaptureRateChanged(prevAppliedRate, serverMetrics.appliedRate);
   const firstSync =
     !serverStatusSynced && serverMetrics.appliedRate > 0 && serverMetrics.appliedCount > 0;
@@ -1645,7 +1735,7 @@ function rateForTimePerDiv(seconds) {
   if (maxRate > 0) {
     rate = Math.min(rate, maxRate);
   }
-  return Math.min(MAX_SAMPLE_RATE, Math.max(0, rate));
+  return Math.max(0, rate);
 }
 
 let linkedStreamTimer = null;
@@ -2857,7 +2947,7 @@ function setupScopeField(input, onCommit, fieldOptions) {
   const linearMin = Number.isFinite(parseFloat(input.dataset.stepMin)) ? parseFloat(input.dataset.stepMin) : -Infinity;
   const linearMax = Number.isFinite(parseFloat(input.dataset.stepMax)) ? parseFloat(input.dataset.stepMax) : Infinity;
 
-  // Optional clamp for typed values (e.g. Sampling Rate: 0..200000 Hz).
+  // Optional clamp for typed values (e.g. data-min / data-max on the input).
   const clampMin = Number.isFinite(parseFloat(input.dataset.min)) ? parseFloat(input.dataset.min) : -Infinity;
   const clampMax = Number.isFinite(parseFloat(input.dataset.max)) ? parseFloat(input.dataset.max) : Infinity;
 
@@ -3446,6 +3536,13 @@ if (acquisitionControls.rate && window.LABSOFT_SAMPLE_RATE_LABEL) {
 }
 // Show Time/div derived from the initial sampling rate so the two stay linked.
 syncTimePerDivFromRate();
+if (acquisitionControls.spiClock) {
+  if (Number.isFinite(window.LABSOFT_SPI_CLOCK_HZ) && window.LABSOFT_SPI_CLOCK_HZ > 0) {
+    acquisitionControls.spiClock.value = String(Math.round(window.LABSOFT_SPI_CLOCK_HZ));
+  }
+  acquisitionControls.spiClock.addEventListener("change", applySpiClockSelectionFromUi);
+}
+syncSamplingRateFieldLimits();
 setChannelEnabled("ch1", true);
 setChannelEnabled("ch2", true);
 updateAcquisitionInfo();
