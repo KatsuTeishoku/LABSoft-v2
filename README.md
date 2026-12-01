@@ -260,5 +260,5 @@ cd ~/LABSoft-v2-ADC-Module-Only && git pull --ff-only && cd WebServer && make cl
 Do not edit files on the Pi, so a pull never conflicts. Compiled binaries and `.exe` files are not tracked (see `.gitignore`).
 ## Credits and license
 
-- **LABSoft** by [glenbenatiro](https://github.com/glenbenatiro/LABSoft): the original LABSoft, a C++ GUI application for Lab in a Box (a Raspberry Pi-powered electronics trainer kit). This project builds on it: the LABSoft name, the instrument design and the `LAB_*` / `LABSoft_Presenter_*` source files in `WebServer/` come from or follow that work. That repository did not list a license when this was written, so check with the author before redistributing its code.
+- **LABSoft** by [glenbenatiro](https://github.com/glenbenatiro/LABSoft): the original LABSoft, a C++ GUI application for Lab in a Box (a Raspberry Pi-powered electronics trainer kit). This project builds on it: the LABSoft name, the instrument design and the `LAB_*` / `LABSoft_Presenter_*` source files in `WebServer/` come from or follow that work.
 - **Raspberry Pi DMA and streaming code** in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
