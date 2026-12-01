@@ -95,6 +95,8 @@ go run stream_webClient.go
 
 C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using DMA and streams the data over WebSocket with libwebsockets. See [`WebServer/readme.md`](WebServer/readme.md) for the data format and RNDIS (USB network) setup, and [`WebServer/docs/`](WebServer/docs) for measurement notes.
 
+The server also drives the oscilloscope front end: the AC/DC relay and the DG409 gain step of each channel, set from the AC Coupling button and Scaling select in the browser. Pins, gain steps, the control frame and calibration are in [`WebServer/docs/Oscilloscope_Hardware.md`](WebServer/docs/Oscilloscope_Hardware.md).
+
 ### Build
 
 ```bash
