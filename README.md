@@ -1,6 +1,6 @@
-# LABSoft-v2
+# LABSoft-v2-ADC-Module-Only
 
-Browser-based lab instruments (oscilloscope and function generator) that display data streamed over WebSocket from a Raspberry Pi Zero 2W sampling an ADS7883 ADC.
+The **ADC module** of LABSoft v2: a Raspberry Pi Zero 2W samples two **ADS7883** ADCs over SPI with DMA and streams the data over WebSocket to a browser oscilloscope. This repository covers only that ADC path (server and client). The full LABSoft v2 instrument, with the overall oscilloscope hardware and the function generator, is kept in a separate repository. The WebClient folder still contains the early function generator pages from the combined project.
 
 ```mermaid
 flowchart LR
@@ -13,16 +13,15 @@ flowchart LR
 ## Repository layout
 
 ```text
-LABSoft-v2/
+LABSoft-v2-ADC-Module-Only/
   README.md
-  sync-webserver.ps1   Copies the Pi's WebServer source into WebServer/ (see Development workflow)
   WebClient/           Browser front end
   WebServer/           Raspberry Pi Zero 2W backend
 ```
 
 ## Quick start
 
-1. **On the Pi:** build and start the server with WebSocket streaming enabled (see [WebServer](#webserver)).
+1. **On the Pi:** clone this repository, build, and start the server with WebSocket streaming enabled (see [Development workflow](#development-workflow) and [WebServer](#webserver)).
 2. **On your PC:** serve `WebClient/` and open the page (see [WebClient](#webclient)).
 3. The client connects to `ws://lab2pi0host.local:8080/ws` by default.
 
@@ -96,8 +95,9 @@ C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using D
 ### Build
 
 ```bash
-sudo apt install build-essential libwebsockets-dev
-cd WebServer
+sudo apt install build-essential libwebsockets-dev git
+git clone https://github.com/KatsuTeishoku/LABSoft-v2-ADC-Module-Only.git
+cd LABSoft-v2-ADC-Module-Only/WebServer
 make
 ```
 
@@ -118,8 +118,12 @@ sudo ./rpi_adc_stream_web -W [options]
 | `-H` | Hardware DMA capture mode (takes precedence over `-D` and `-P`) |
 | `-D` | Paced polled batch capture |
 | `-U` | Force single-sample SPI |
-| `-K <hz>` | SPI clock in Hz (clamped to the supported range) |
-| `-R <rate>` | Sample rate in samples/s |
+| `-K <hz>` | SPI clock in Hz: the 250 MHz core clock divided by an even number. Default 12.5 MHz. See [Choosing the SPI clock](#choosing-the-spi-clock) |
+| `-J <0\|1\|2>` | ADC decode shift. Default: automatic from `-K` (1 up to 12.5 MHz, 0 for 16.5 to 21.5 MHz) |
+| `-X <ns>` | Per-sample DMA overhead used for the maximum sample rate (default 1250) |
+| `-Q <start> <stop> <step>` | Offline rate sweep that measures which sample rates really work for the current `-K` (needs `-H`; feed a sine, triangle or DC input) |
+| `-R <rate>` | Initial sample rate in samples/s. The browser can change it unless `-Z` is given |
+| `-Z` | Lock the rate to `-R` (ignore sample rate changes from the browser) |
 | `-N <count>` | Samples per block |
 | `-I <n>` | Number of input channels |
 | `-F <n>` | Output data format |
@@ -134,14 +138,59 @@ sudo ./rpi_adc_stream_web -W [options]
 
 The authoritative list is the option handling in `main()` in `WebServer/rpi_adc_stream_web.c`.
 
+### Choosing the SPI clock
+
+The SPI clock sets the maximum sample rate. One dual sample (both ADCs) takes 32 SPI clock ticks plus a fixed 1250 ns overhead, and the PWM pacing rounds the result down to a rate it can produce:
+
+```text
+T_bit    = 1 / f_SCLK
+period   = 32 x T_bit + 1250 ns
+raw_max  = 1e9 / period                       (Hz)
+max_rate = largest 4e6 / n  <=  raw_max       (n = whole PWM range)
+```
+
+The ADC data also reaches the Pi about 100 ns late, which is a different number of bits at each SPI clock. The server therefore uses a decode shift `J = 2 - k`, where `k = round(d / T_bit)` and `d` is that delay. Tested results on the hardware:
+
+| `-K` (SPI clock) | `J` (automatic) | Max sample rate | Status |
+|---|---|---|---|
+| 12500000 (12.5 MHz, default) | 1 | 250.0 kHz | Recommended. Clean to 266.7 kHz on a DC input |
+| 10416667 (10.417 MHz) | 1 | 222.2 kHz | Works |
+| 17857143 (17.857 MHz) | 0 | 307.7 kHz | Verified to the cap, with the browser at 285.7 kHz |
+| 20833333 (20.833 MHz) | 0 | 333.3 kHz (formula) | Usable only to about 200 to 240 kHz |
+| 13.9 to 15.6 MHz | none | n/a | Unstable decoding, do not use |
+| 25 MHz and above | none | n/a | Not usable: the data cannot be decoded |
+| 6.25 to 9.6 MHz | 1 | 153.8 to 210.5 kHz | Works, but glitches appear earlier (not recommended) |
+
+The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
+
+```bash
+sudo ./rpi_adc_stream_web -H -K 17857143 -Q 100000 340000 20000
+```
+
+Above about 200 kHz the PWM can only produce certain rates (for example 235.3, 250, 266.7, 285.7 and 307.7 kHz), so a requested rate is rounded to the nearest one. The SPI clock dropdown in the browser only changes the client's rate estimate; the Pi's real clock is whatever `-K` it was started with, so keep the two the same.
+
 ## Development workflow
 
-- **WebClient** is edited on the PC in this repo.
-- **WebServer** is edited on the Raspberry Pi (opened in Cursor over a Samba share). The Pi keeps its own local git history for day-to-day commits; it is a separate repo and is not pushed to GitHub directly.
-- To publish server changes, run `.\sync-webserver.ps1` on the PC. It copies the Pi's source into `WebServer/` (skipping binaries and the Pi's `.git`), then commit and push from the PC. Use `-DryRun` to preview.
+All code is edited on the PC in this repository and pushed to GitHub. The Raspberry Pi only pulls and builds.
 
-Do not edit `WebServer/` on the PC; the next sync will overwrite it. Compiled binaries and `.exe` files are not tracked (see `.gitignore`).
+**On the PC:** edit, commit and push as usual.
 
+**On the Raspberry Pi (first time):**
+
+```bash
+cd ~
+git clone https://github.com/KatsuTeishoku/LABSoft-v2-ADC-Module-Only.git
+cd LABSoft-v2-ADC-Module-Only/WebServer
+make clean && make
+```
+
+**On the Raspberry Pi (after each push):**
+
+```bash
+cd ~/LABSoft-v2-ADC-Module-Only && git pull --ff-only && cd WebServer && make clean && make
+```
+
+Do not edit files on the Pi, so a pull never conflicts. Compiled binaries and `.exe` files are not tracked (see `.gitignore`).
 ## Credits and license
 
 The Raspberry Pi DMA/streaming code in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
