@@ -1,6 +1,8 @@
-# LABSoft-v2-ADC-Module-Only
+# LABSoft-v2
 
-The **ADC module** of LABSoft v2: a Raspberry Pi Zero 2W samples two **ADS7883** ADCs over SPI with DMA and streams the data over WebSocket to a browser oscilloscope. This repository covers only that ADC path (server and client). The full LABSoft v2 instrument, with the overall oscilloscope hardware and the function generator, is kept in a separate repository. The WebClient folder still contains the early function generator pages from the combined project.
+LABSoft v2 is a Raspberry Pi Zero 2W instrument made of an **oscilloscope** and a **function generator**, controlled from a browser. For the oscilloscope, the Pi samples two **ADS7883** ADCs over SPI with DMA and streams the data over WebSocket to a browser UI. The function generator UI is in `WebClient/`; its server side is not built in this repository yet.
+
+The ADC path alone is also published as [LABSoft-v2-ADC-Module-Only](https://github.com/KatsuTeishoku/LABSoft-v2-ADC-Module-Only).
 
 ```mermaid
 flowchart LR
@@ -13,8 +15,9 @@ flowchart LR
 ## Repository layout
 
 ```text
-LABSoft-v2-ADC-Module-Only/
+LABSoft-v2/
   README.md
+  LICENSE
   WebClient/           Browser front end
   WebServer/           Raspberry Pi Zero 2W backend
 ```
@@ -96,8 +99,8 @@ C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using D
 
 ```bash
 sudo apt install build-essential libwebsockets-dev git
-git clone https://github.com/KatsuTeishoku/LABSoft-v2-ADC-Module-Only.git
-cd LABSoft-v2-ADC-Module-Only/WebServer
+git clone https://github.com/KatsuTeishoku/LABSoft-v2.git
+cd LABSoft-v2/WebServer
 make
 ```
 
@@ -159,7 +162,7 @@ Also remove `console=serial0,115200` from `/boot/cmdline.txt`. The code assumes 
 **Run the server on the Pi**
 
 ```bash
-cd ~/LABSoft-v2-ADC-Module-Only/WebServer
+cd ~/LABSoft-v2/WebServer
 sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
 ```
 
@@ -246,19 +249,21 @@ All code is edited on the PC in this repository and pushed to GitHub. The Raspbe
 
 ```bash
 cd ~
-git clone https://github.com/KatsuTeishoku/LABSoft-v2-ADC-Module-Only.git
-cd LABSoft-v2-ADC-Module-Only/WebServer
+git clone https://github.com/KatsuTeishoku/LABSoft-v2.git
+cd LABSoft-v2/WebServer
 make clean && make
 ```
 
 **On the Raspberry Pi (after each push):**
 
 ```bash
-cd ~/LABSoft-v2-ADC-Module-Only && git pull --ff-only && cd WebServer && make clean && make
+cd ~/LABSoft-v2 && git pull --ff-only && cd WebServer && make clean && make
 ```
 
 Do not edit files on the Pi, so a pull never conflicts. Compiled binaries and `.exe` files are not tracked (see `.gitignore`).
 ## Credits and license
 
 - **LABSoft** by [glenbenatiro](https://github.com/glenbenatiro/LABSoft): the original LABSoft, a C++ GUI application for Lab in a Box (a Raspberry Pi-powered electronics trainer kit). This project builds on it: the LABSoft name, the instrument design and the `LAB_*` / `LABSoft_Presenter_*` source files in `WebServer/` come from or follow that work.
-- **Raspberry Pi DMA and streaming code** in `WebServer/` is adapted from Jeremy P Bentham's Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files. Check them before reusing or redistributing that code.
+- **Raspberry Pi DMA and streaming code** in `WebServer/` (`rpi_dma_utils.c`, `rpi_adc_stream.c`) is adapted from Jeremy P Bentham's ([iosoft](https://iosoft.blog)) Raspberry Pi ADC work (Apache License 2.0), reworked here for the ADS7883. Original copyright and license notices are kept in the source files.
+
+Copyright 2026 KatsuTeishoku. This project is licensed under the Apache License 2.0; see [`LICENSE`](LICENSE). The `LAB_*` and `LABSoft_Presenter_*` files follow glenbenatiro's LABSoft, which lists no license, so check with its author before redistributing those files.
