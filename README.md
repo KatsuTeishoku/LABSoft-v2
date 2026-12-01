@@ -222,8 +222,10 @@ The ADC data also reaches the Pi about 100 ns late, which is a different number 
 | 10416667 (10.417 MHz) | 1 | 222.2 kHz | Works |
 | 17857143 (17.857 MHz) | 0 | 307.7 kHz | Verified to the cap, with the browser at 285.7 kHz |
 | 20833333 (20.833 MHz) | 0 | 333.3 kHz (formula) | Usable only to about 200 to 240 kHz |
-| 13.9 to 15.6 MHz | none | n/a | Unstable decoding, do not use |
-| 25 MHz and above | none | n/a | Not usable: the data cannot be decoded |
+| 13.9 and 15.6 MHz | none | n/a | Unstable decoding: sine sweeps failed at every rate (at 15.6 MHz ADC1 and ADC2 need different shifts). Do not use |
+| 25 MHz | none | n/a | Not usable: sine sweeps failed at every rate with `-J 0` and `-J 1` |
+| 31.25 MHz | none | n/a | Stable but half-scale: the last data bit is lost, so only 11 bits remain. The server cannot decode this yet |
+| 41.667 MHz | none | n/a | Not usable: values flip between two levels |
 | 6.25 to 9.6 MHz | 1 | 153.8 to 210.5 kHz | Works, but glitches appear earlier (not recommended) |
 
 The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
