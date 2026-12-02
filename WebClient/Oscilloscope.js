@@ -1538,6 +1538,15 @@ const FRONTEND_DEFAULT_LABEL = "x0.5";
 const FRONTEND_CAL_STORAGE_KEY = "labsoft.frontend.calibration.v1";
 // Status word from the server (bits 0-1 mux, bit 2 AC for CH1; bits 4-6 for CH2; bit 31 valid).
 const FRONTEND_STATUS_VALID = 0x80000000;
+// After a gain-step change the conversion is switched only once frames captured at the new gain
+// arrive. The server answers a front-end command with a STATUS carrying its publish sequence; frames
+// up to that sequence (plus the capture already in flight) still hold the old gain, so the plot is
+// held until a frame beyond FRONTEND_SETTLE_FRAMES past it shows up.
+const FRONTEND_SETTLE_FRAMES = 4;
+// Used when the frames carry no sequence number (older servers).
+const FRONTEND_NO_SEQ_SETTLE_MS = 200;
+// Never hold the plot longer than this, e.g. if the STATUS is lost or the server restarted.
+const FRONTEND_MAX_HOLD_MS = 2000;
 
 function makeDefaultFrontEndCal() {
   const perChannel = () => {
@@ -1547,7 +1556,7 @@ function makeDefaultFrontEndCal() {
     });
     return table;
   };
-  return { bypass: false, ch1: perChannel(), ch2: perChannel() };
+  return { bypass: false, inputReferred: false, ch1: perChannel(), ch2: perChannel() };
 }
 
 function loadFrontEndCal() {
@@ -1556,6 +1565,7 @@ function loadFrontEndCal() {
     const stored = JSON.parse(window.localStorage.getItem(FRONTEND_CAL_STORAGE_KEY) || "null");
     if (stored && typeof stored === "object") {
       cal.bypass = !!stored.bypass;
+      cal.inputReferred = !!stored.inputReferred;
       ["ch1", "ch2"].forEach((ch) => {
         Object.keys(FRONTEND_STEPS).forEach((label) => {
           const entry = stored[ch] && stored[ch][label];
@@ -1572,9 +1582,25 @@ function loadFrontEndCal() {
 }
 
 const frontEndCal = loadFrontEndCal();
+// label: step last commanded to the hardware. appliedLabel: step the displayed data was captured at
+// (drives the volts conversion). They differ only while a change is in flight (pending).
+function makeFrontEndChannelState() {
+  return {
+    label: FRONTEND_DEFAULT_LABEL,
+    appliedLabel: FRONTEND_DEFAULT_LABEL,
+    ac: false,
+    offsetVolts: 0,
+    voltsScale: 1 / 0.5,
+    pending: false,
+    confirmed: false,
+    confirmSeq: 0,
+    confirmedAt: 0,
+    pendingSince: 0
+  };
+}
 const frontEndState = {
-  ch1: { label: FRONTEND_DEFAULT_LABEL, ac: false, offsetVolts: 0, voltsScale: 1 / 0.5 },
-  ch2: { label: FRONTEND_DEFAULT_LABEL, ac: false, offsetVolts: 0, voltsScale: 1 / 0.5 }
+  ch1: makeFrontEndChannelState(),
+  ch2: makeFrontEndChannelState()
 };
 let frontEndLastResendMs = 0;
 
@@ -1586,9 +1612,13 @@ function recomputeFrontEndConversion() {
       state.voltsScale = 1;
       return;
     }
-    const cal = frontEndCal[ch][state.label];
+    const cal = frontEndCal[ch][state.appliedLabel];
     state.offsetVolts = cal.offsetVolts;
-    state.voltsScale = 1 / (FRONTEND_STEPS[state.label].gain * cal.gain);
+    // Default (like LABSoft v1): the plot shows the voltage at the ADC, so the Scaling step visibly
+    // changes the trace size. inputReferred divides the step's gain out again (plot = input volts).
+    state.voltsScale = frontEndCal.inputReferred
+      ? 1 / (FRONTEND_STEPS[state.appliedLabel].gain * cal.gain)
+      : 1;
   });
 }
 recomputeFrontEndConversion();
@@ -2199,6 +2229,12 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
 
   markConnectionAlive("Connected");
+
+  // A gain step is changing: frames around the switch mix old and new gain, so keep showing the
+  // last good frame until data captured at the new gain arrives.
+  if (frontEndHoldFrame(adctSeq)) {
+    return;
+  }
 
   const packetSampleRate = frameView.getUint32(4, false);
   if (packetSampleRate > 0) {
@@ -3010,9 +3046,84 @@ function readFrontEndFromUi(chKey) {
   const controls = frontEndControls(chKey);
   const fe = frontEndState[chKey];
   const label = controls.scale ? controls.scale.value : FRONTEND_DEFAULT_LABEL;
-  fe.label = FRONTEND_STEPS[label] ? label : FRONTEND_DEFAULT_LABEL;
+  const nextLabel = FRONTEND_STEPS[label] ? label : FRONTEND_DEFAULT_LABEL;
   fe.ac = !!(controls.coupling && controls.coupling.classList.contains("active"));
+  if (nextLabel !== fe.label) {
+    fe.label = nextLabel;
+    frontEndBeginTransition(chKey);
+  }
   recomputeFrontEndConversion();
+}
+
+function frontEndNowMs() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+// A gain step was commanded: keep the old conversion (appliedLabel) until the data really
+// changes, and hold the plot meanwhile (see frontEndHoldFrame).
+function frontEndBeginTransition(chKey) {
+  const fe = frontEndState[chKey];
+  fe.pending = true;
+  fe.confirmed = false;
+  fe.confirmSeq = 0;
+  fe.confirmedAt = 0;
+  fe.pendingSince = frontEndNowMs();
+}
+
+// The server's STATUS reports the step it applied and its publish sequence at that moment.
+function confirmFrontEndFromStatus(status, now) {
+  ["ch1", "ch2"].forEach((chKey) => {
+    const fe = frontEndState[chKey];
+    if (!fe.pending || fe.confirmed) {
+      return;
+    }
+    const appliedStep = (status.frontend >> (chKey === "ch2" ? 4 : 0)) & 3;
+    if (appliedStep === FRONTEND_STEPS[fe.label].mux) {
+      fe.confirmed = true;
+      fe.confirmSeq = status.seq || 0;
+      fe.confirmedAt = now;
+    }
+  });
+}
+
+// Called for every incoming frame. Returns true while the frame must not be drawn because it may
+// have been captured at the old gain (or while the gain was switching). Once a frame captured
+// safely after the switch arrives, the conversion moves to the new step and drawing resumes.
+function frontEndHoldFrame(adctSeq) {
+  const now = frontEndNowMs();
+  let hold = false;
+  if (!frontEndCal.inputReferred) {
+    // The plot shows ADC volts, so nothing has to be kept in step with the data: the trace simply
+    // changes size when the first frame captured at the new gain arrives.
+    ["ch1", "ch2"].forEach((chKey) => {
+      const fe = frontEndState[chKey];
+      fe.pending = false;
+      fe.appliedLabel = fe.label;
+    });
+    recomputeFrontEndConversion();
+    return false;
+  }
+  ["ch1", "ch2"].forEach((chKey) => {
+    const fe = frontEndState[chKey];
+    if (!fe.pending) {
+      return;
+    }
+    let release = now - fe.pendingSince >= FRONTEND_MAX_HOLD_MS;
+    if (!release && fe.confirmed) {
+      release =
+        adctSeq > 0 && fe.confirmSeq > 0
+          ? adctSeq > fe.confirmSeq + FRONTEND_SETTLE_FRAMES
+          : now - fe.confirmedAt >= FRONTEND_NO_SEQ_SETTLE_MS;
+    }
+    if (release) {
+      fe.pending = false;
+      fe.appliedLabel = fe.label;
+    } else {
+      hold = true;
+    }
+  });
+  recomputeFrontEndConversion();
+  return hold;
 }
 
 function applyFrontEndFromUi(chKey) {
@@ -3027,7 +3138,8 @@ function syncFrontEndFromStatus(status) {
     return;
   }
   const word = status.frontend & 0x77;
-  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const now = frontEndNowMs();
+  confirmFrontEndFromStatus(status, now);
   if (now - frontEndLastResendMs <= 1500) {
     return;
   }
@@ -3035,6 +3147,9 @@ function syncFrontEndFromStatus(status) {
     const mask = chKey === "ch2" ? 0x70 : 0x07;
     if ((word & mask) !== frontEndExpectedWord(chKey)) {
       frontEndLastResendMs = now;
+      if (!frontEndState[chKey].pending) {
+        frontEndBeginTransition(chKey);
+      }
       sendFrontEnd(chKey);
     }
   });
@@ -3044,9 +3159,9 @@ function setupFrontEndControls(chKey) {
   const controls = frontEndControls(chKey);
   if (controls.scale) {
     controls.scale.addEventListener("change", function () {
+      // The conversion follows the data (see frontEndHoldFrame), so no redraw here.
       applyFrontEndFromUi(chKey);
       refreshConfig();
-      refreshDisplayFromLastFrame();
     });
   }
   if (controls.coupling) {
@@ -3114,9 +3229,9 @@ window.LABSOFT_frontEnd = {
     if (!Number.isFinite(measured)) {
       return NaN;
     }
-    frontEndCal[chKey][frontEndState[chKey].label].offsetVolts = measured - dcOffsetVolts;
+    frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts = measured - dcOffsetVolts;
     afterFrontEndCalChange();
-    return frontEndCal[chKey][frontEndState[chKey].label].offsetVolts;
+    return frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts;
   },
   // Gain correction for the channel's current step; measure a known input voltage first.
   setGainCorrection(channel, gain) {
@@ -3124,12 +3239,18 @@ window.LABSOFT_frontEnd = {
     if (!(Number.isFinite(gain) && gain > 0)) {
       return false;
     }
-    frontEndCal[chKey][frontEndState[chKey].label].gain = gain;
+    frontEndCal[chKey][frontEndState[chKey].appliedLabel].gain = gain;
     afterFrontEndCalChange();
     return true;
   },
   setBypass(bypass) {
     frontEndCal.bypass = !!bypass;
+    afterFrontEndCalChange();
+  },
+  // false (default, like LABSoft v1): the plot shows ADC volts, so a Scaling step changes the trace size.
+  // true: the step's gain is divided out, so the plot shows input volts and stays the same size.
+  setInputReferred(on) {
+    frontEndCal.inputReferred = !!on;
     afterFrontEndCalChange();
   },
   resetCalibration() {

@@ -349,12 +349,15 @@ func sendPingProbe() {
 	if !socketReady() {
 		return
 	}
-	rate, count, ok := syncAcquisitionFromJS()
-	if !ok {
+	if _, _, ok := syncAcquisitionFromJS(); !ok {
 		return
 	}
 	pendingPingMs = performanceNowMs()
-	_ = sendCtrl(ctrlSet, rate, count, ctrlFlagWantACK)
+	// STATUS-only probe: rate 0, count 0, WANT_ACK. The server answers with a STATUS and changes
+	// nothing. Re-sending the page's rate/count with every ping made several open pages overwrite
+	// each other's rate (the capture rate flipped, the time base stretched and the trace shook).
+	// The rate is sent only when the user changes it, on (re)connect, or by LABSOFT_setAcquisition.
+	_ = sendCtrl(ctrlSet, 0, 0, ctrlFlagWantACK)
 }
 
 func reportLivePing(rttMs float64, live bool) {

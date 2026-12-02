@@ -92,8 +92,13 @@ sends the state again if they differ (for example after a server restart).
 ## Client (`Oscilloscope.html` / `Oscilloscope.js`)
 
 - **AC Coupling** button per channel (highlighted = AC) and the **Scaling** select send the `FRONTEND` frame.
-- Samples are converted to input volts: `(ADC volts - mid-scale - zero offset) / (nominal gain * gain correction)`.
-  The Scaling select no longer multiplies the trace; Range (V/div) and Vertical Offset only affect the display.
+- By default the plot shows the voltage at the ADC, like LABSoft v1: `ADC volts - mid-scale - zero offset`. The
+  Scaling step is therefore visible in the trace size (a 1 V sine reads 2 V peak at x2, 0.5 V at x0.5,
+  0.25 V at x0.25 and 0.125 V at x0.125). v1 never divides the step's gain out either.
+- `LABSOFT_frontEnd.setInputReferred(true)` switches to input volts instead:
+  `(ADC volts - mid-scale - zero offset) / (nominal gain * gain correction)`. The trace then keeps its size
+  when the Scaling step changes; the plot is held until the first frame captured at the new gain arrives.
+  Range (V/div) and Vertical Offset only affect the display in both modes.
 - Calibration is stored in the browser (`localStorage`) per channel and per step, with v1's defaults (offset 0,
   gain correction 1). From the browser console, with the input at 0 V or a known voltage:
 
@@ -101,6 +106,7 @@ sends the state again if they differ (for example after a server restart).
 LABSOFT_frontEnd.calibrateZero(1)            // zero offset of CH1 at the selected step
 LABSOFT_frontEnd.setGainCorrection(1, 1.02)  // gain correction of CH1 at the selected step
 LABSOFT_frontEnd.setBypass(true)             // ADC fed directly: no gain or offset correction
+LABSOFT_frontEnd.setInputReferred(true)      // plot input volts (gain divided out); false = ADC volts (default)
 LABSOFT_frontEnd.resetCalibration()
 ```
 
@@ -117,4 +123,5 @@ rules in the main README). The remaining LABSoft v1 limits still apply: 100 uV t
 2. With a multimeter on `DC_AC_SEL_1` (J4 pin 8): close to 0 V in DC (coil energised), floating high in AC.
 3. Toggle AC Coupling per channel and listen for the relay click.
 4. Probe `A0_1`, `A1_1`, `A0_2`, `A1_2`: each Scaling step must give the A1 A0 pattern in the table above.
-5. Feed 1 V DC into each channel at x0.5 and check the reading is 1 V, then repeat at the other steps.
+5. Feed 1 V DC into each channel and check the reading at each step: 0.5 V at x0.5, 0.25 V at x0.25, 0.125 V at
+   x0.125 and 2 V at x2 (the ADC clips at +-2.5 V, i.e. above 1.25 V input at x2). With `LABSOFT_frontEnd.setInputReferred(true)` every step reads 1 V.
