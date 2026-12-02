@@ -26,12 +26,13 @@ Total input-to-ADC gain (nominal), which is what the Scaling select shows:
 | Mux step (A1 A0) | Scaling label | Gain | ADC span (+-2.5 V) is an input range of |
 |---|---|---|---|
 | 0 (00) | x2 | 2 | +-1.25 V |
-| 1 (01) | x0.5 (and x1) | 0.5 | +-5 V |
+| 1 (01) | x0.5 (default) | 0.5 | +-5 V |
 | 2 (10) | x0.25 | 0.25 | +-10 V |
 | 3 (11) | x0.125 | 0.125 | +-20 V |
 
-`x1` comes from the earlier UI and LABSoft v1's `UNITY` option. It has no hardware step of its own; it
-selects the same step as `x0.5`.
+Each label is one hardware step. LABSoft v1 labels the same four steps by the mux stage alone
+(x4, x1, x0.5, x0.25, with x1 as default); v2 shows the total gain, which includes the 0.5 input
+attenuator, and has no `x1` option.
 
 ## Raspberry Pi pins used by the oscilloscope
 

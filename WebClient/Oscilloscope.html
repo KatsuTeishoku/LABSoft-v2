@@ -133,12 +133,11 @@
                 title="Highlighted = AC coupled (relay released, signal through the series capacitor). Not highlighted = DC coupled.">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_1" id="Scaling_Input_1"
-                title="Hardware gain step of the input stage (DG409). x1 uses the same /2 step as x0.5.">
-                <option value="x0.125">x0.125</option>
-                <option value="x0.25">x0.25</option>
-                <option value="x0.5" selected>x0.5</option>
-                <option value="x1">x1</option>
+                title="Total gain from the input to the ADC (DG409 hardware step).">
                 <option value="x2">x2</option>
+                <option value="x0.5" selected>x0.5</option>
+                <option value="x0.25">x0.25</option>
+                <option value="x0.125">x0.125</option>
             </select>
 
             <p>Range</p>
@@ -167,12 +166,11 @@
                 title="Highlighted = AC coupled (relay released, signal through the series capacitor). Not highlighted = DC coupled.">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_2" id="Scaling_Input_2"
-                title="Hardware gain step of the input stage (DG409). x1 uses the same /2 step as x0.5.">
-                <option value="x0.125">x0.125</option>
-                <option value="x0.25">x0.25</option>
-                <option value="x0.5" selected>x0.5</option>
-                <option value="x1">x1</option>
+                title="Total gain from the input to the ADC (DG409 hardware step).">
                 <option value="x2">x2</option>
+                <option value="x0.5" selected>x0.5</option>
+                <option value="x0.25">x0.25</option>
+                <option value="x0.125">x0.125</option>
             </select>
 
             <p>Range</p>
@@ -372,7 +370,12 @@
             <div id="Acquisition_Info" class="trigger_buffer_info acquisition_info_panel"></div>
 
             <script>
-                window.LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws";
+                // Default Pi address. Override with ?pi=<host-or-ip> in the page URL,
+                // e.g. Oscilloscope.html?pi=192.168.43.98
+                (function () {
+                    var pi = new URLSearchParams(window.location.search).get("pi");
+                    window.LABSOFT_WS_URL = "ws://" + (pi || "lab2pi0host.local") + ":8080/ws";
+                })();
                 window.LABSOFT_VREF = 5.0;
                 window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=6";
             </script>
