@@ -1524,12 +1524,12 @@ function rawAdcVoltsFrom12(adc12) {
 // driven by the Pi through the FRONTEND control frame. The scaling labels are the nominal gain
 // from the input to the ADC: the 510k/510k input attenuator (0.5) times the mux stage, which is
 // x4 (U3B gain stage), x1, x0.5 or x0.25 (dividers 1/2, 1/4, 1/8 followed by the x2 stage U3A).
-// x1 is kept from the earlier UI and uses the same hardware step as x0.5.
+// Each label is one hardware step. Unlike LABSoft v1, which names the mux stage alone
+// (x4, x1, x0.5, x0.25), v2 shows the total gain.
 // Input volts = (ADC volts - mid-scale - zero offset) / (nominal gain * gain correction).
 // ---------------------------------------------------------------------------
 const FRONTEND_STEPS = {
   "x2": { mux: 0, gain: 2 },
-  "x1": { mux: 1, gain: 0.5 },
   "x0.5": { mux: 1, gain: 0.5 },
   "x0.25": { mux: 2, gain: 0.25 },
   "x0.125": { mux: 3, gain: 0.125 }
