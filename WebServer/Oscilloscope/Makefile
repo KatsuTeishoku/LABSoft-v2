@@ -22,8 +22,8 @@ rpi_disp_dma: rpi_disp_dma.c $(UTILS)
 rpi_adc_stream: rpi_adc_stream.c $(UTILS)
 	$(CC) $(CFLAGS) -o rpi_adc_stream rpi_adc_stream.c $(UTILS)
 
-rpi_adc_stream_web: rpi_adc_stream_web.c $(UTILS)
-	$(CC) $(CFLAGS) $(LWS_CFLAGS) -o rpi_adc_stream_web rpi_adc_stream_web.c $(UTILS) $(LWS_LIBS) -lpthread
+rpi_adc_stream_web: rpi_adc_stream_web.c $(UTILS) ../FunctionGenerator/rpi_fg_web.c ../FunctionGenerator/ad9833.c ../FunctionGenerator/fg_ws.h ../FunctionGenerator/ad9833.h
+	$(CC) $(CFLAGS) -I../FunctionGenerator $(LWS_CFLAGS) -o rpi_adc_stream_web rpi_adc_stream_web.c $(UTILS) ../FunctionGenerator/rpi_fg_web.c ../FunctionGenerator/ad9833.c $(LWS_LIBS) -lpthread -lm
 
 rpi_websocket_server: rpi_websocket_server.c $(UTILS)
 	$(CC) $(CFLAGS) -o rpi_websocket_server rpi_websocket_server.c $(UTILS) -lwebsockets

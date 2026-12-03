@@ -94,10 +94,17 @@ static void format_state(const ad9833_t *d, char *out, size_t outlen)
              d->freq_hz, d->freq_actual, period, d->phase_deg);
 }
 
+static int hw_ready;
+
 /* Applies one browser command. Returns 0 and leaves the chip updated, or -1 and fills err. */
 static int apply_command(ad9833_t *d, const char *json, char *err, size_t errlen)
 {
     char cmd[64];
+
+    if (!hw_ready) {
+        snprintf(err, errlen, "function generator is not available");
+        return -1;
+    }
     char wave[32];
     double v;
     int channel = 0;
@@ -172,6 +179,7 @@ int main(void)
 
     if (ad9833_open(&dev, AD9833_DEFAULT_MCLK_HZ, AD9833_DEFAULT_BAUD_HZ) != 0)
         return 1;
+    hw_ready = 1;
     ad9833_set_frequency(&dev, 1000);
     ad9833_update(&dev);
 
@@ -217,6 +225,7 @@ int main(void)
 
 #include <libwebsockets.h>
 #include <signal.h>
+#include "fg_ws.h"
 
 typedef struct {
     char rx[FG_RX_MAX];
@@ -227,25 +236,16 @@ typedef struct {
     int has_error;
 } fg_session;
 
-static struct lws_context *ws_ctx;
 static ad9833_t dev;
 static char state_json[FG_MSG_MAX];
 static int state_gen = 1;
-static volatile sig_atomic_t stop_requested;
+static const struct lws_protocols *fg_proto;
 
-static const struct lws_protocols ws_protocols[];
-
-static void on_signal(int sig)
-{
-    (void)sig;
-    stop_requested = 1;
-}
-
-static void publish_state(void)
+static void publish_state(struct lws *wsi)
 {
     format_state(&dev, state_json, sizeof state_json);
     state_gen++;
-    lws_callback_on_writable_all_protocol(ws_ctx, &ws_protocols[0]);
+    lws_callback_on_writable_all_protocol(lws_get_context(wsi), fg_proto);
 }
 
 static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
@@ -260,12 +260,12 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             ps->saw_gen = 0;
             ps->force_state = 1;
         }
-        fprintf(stderr, "client connected\n");
+        fprintf(stderr, "function generator client connected\n");
         lws_callback_on_writable(wsi);
         break;
 
     case LWS_CALLBACK_CLOSED:
-        fprintf(stderr, "client disconnected\n");
+        fprintf(stderr, "function generator client disconnected\n");
         break;
 
     case LWS_CALLBACK_RECEIVE:
@@ -289,7 +289,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             fprintf(stderr, "rejected: %s\n", ps->error);
             lws_callback_on_writable(wsi);
         } else {
-            publish_state();
+            publish_state(wsi);
             fprintf(stderr, "%s\n", state_json);
         }
         break;
@@ -333,10 +333,49 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
     return 0;
 }
 
-static const struct lws_protocols ws_protocols[] = {
-    { "fg", ws_callback, sizeof(fg_session), FG_RX_MAX },
-    { NULL, NULL, 0, 0 }
-};
+int fg_hw_open(double mclk_hz, int baud_hz, double start_hz)
+{
+    if (hw_ready)
+        return 0;
+    if (ad9833_open(&dev, mclk_hz, baud_hz) != 0)
+        return -1;
+    if (ad9833_set_frequency(&dev, start_hz) != 0) {
+        ad9833_close(&dev);
+        return -2;
+    }
+    ad9833_update(&dev);
+    format_state(&dev, state_json, sizeof state_json);
+    hw_ready = 1;
+    return 0;
+}
+
+void fg_hw_close(void)
+{
+    if (!hw_ready)
+        return;
+    ad9833_close(&dev);
+    hw_ready = 0;
+}
+
+void fg_ws_prepare(struct lws_protocols *slot)
+{
+    memset(slot, 0, sizeof *slot);
+    slot->name = "fg";
+    slot->callback = ws_callback;
+    slot->per_session_data_size = sizeof(fg_session);
+    slot->rx_buffer_size = FG_RX_MAX;
+    fg_proto = slot;
+}
+
+#ifdef FG_STANDALONE
+
+static volatile sig_atomic_t stop_requested;
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    stop_requested = 1;
+}
 
 static void usage(const char *prog)
 {
@@ -354,6 +393,8 @@ int main(int argc, char **argv)
     int baud = AD9833_DEFAULT_BAUD_HZ;
     double start_freq = 1000.0;
     int port = 8081;
+    struct lws_context *ctx;
+    struct lws_protocols protocols[2];
     struct lws_context_creation_info info;
 
     for (int i = 1; i < argc; i++) {
@@ -369,43 +410,46 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IOLBF, 0);
 
-    if (ad9833_open(&dev, mclk, baud) != 0) {
-        fprintf(stderr, "rpi_fg_web: cannot access GPIO (is the user in the gpio group?)\n");
-        return 1;
+    {
+        int hw = fg_hw_open(mclk, baud, start_freq);
+        if (hw == -2) {
+            fprintf(stderr, "rpi_fg_web: startup frequency out of range\n");
+            return 2;
+        }
+        if (hw != 0) {
+            fprintf(stderr, "rpi_fg_web: cannot access GPIO (is the user in the gpio group?)\n");
+            return 1;
+        }
     }
-    if (ad9833_set_frequency(&dev, start_freq) != 0) {
-        fprintf(stderr, "rpi_fg_web: startup frequency out of range\n");
-        ad9833_close(&dev);
-        return 2;
-    }
-    ad9833_update(&dev);
-    format_state(&dev, state_json, sizeof state_json);
 
+    memset(protocols, 0, sizeof protocols);
+    fg_ws_prepare(&protocols[0]);
     memset(&info, 0, sizeof info);
     info.port = port;
-    info.protocols = ws_protocols;
+    info.protocols = protocols;
     info.pt_serv_buf_size = LWS_PRE + FG_RX_MAX;
     info.gid = -1;
     info.uid = -1;
 
-    ws_ctx = lws_create_context(&info);
-    if (!ws_ctx) {
+    ctx = lws_create_context(&info);
+    if (!ctx) {
         fprintf(stderr, "rpi_fg_web: libwebsockets failed to listen on port %d\n", port);
-        ad9833_close(&dev);
+        fg_hw_close();
         return 1;
     }
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    fprintf(stderr, "function generator WebSocket server on :%d/ws\n", port);
+    fprintf(stderr, "function generator WebSocket server on :%d/ws (subprotocol fg)\n", port);
 
     while (!stop_requested)
-        lws_service(ws_ctx, 200);
+        lws_service(ctx, 200);
 
     fprintf(stderr, "stopping\n");
-    lws_context_destroy(ws_ctx);
-    ad9833_close(&dev); /* leaves the AD9833 in RESET */
+    lws_context_destroy(ctx);
+    fg_hw_close();
     return 0;
 }
 
-#endif
+#endif /* FG_STANDALONE */
+#endif /* the WebSocket server */
