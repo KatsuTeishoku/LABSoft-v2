@@ -42,8 +42,8 @@ LABSoft-v2/
 | `WebClient/Shared/LABSoft.html` | Main entry page |
 | `WebClient/Shared/ui-theme.css` / `ui-theme.js`, `WebClient/Shared/labsoft-viewport-scale.js` | Light/dark theme and page scaling used by both instruments |
 | `WebClient/Shared/wasm_exec.js`, `WebClient/Shared/wasm-loader.js` | Go WASM runtime and loader |
-| `WebClient/Oscilloscope/Oscilloscope.html` / `Oscilloscope.js` / `Oscilloscope.css` | Oscilloscope UI (WebGL plot, software triggering, measurement cursors) |
-| `WebClient/Oscilloscope/stream_webClient_wasm.go` -> `stream_webClient.wasm` | WebSocket client compiled to WebAssembly |
+| `WebClient/Oscilloscope/Oscilloscope.html` / `Oscilloscope.js` / `Oscilloscope.css` | Oscilloscope UI (WebGL plot, software triggering, measurement cursors; WASM auto-reconnect via `labsoft-pi.js`, `LABSOFT_kickWsReconnect`, and JS `online`/tab-focus hooks) |
+| `WebClient/Oscilloscope/stream_webClient_wasm.go` -> `stream_webClient.wasm` | WebSocket client compiled to WebAssembly (1s→15s backoff, `LABSOFT_scopeConnect` / `LABSOFT_setWsReconnectEnabled`) |
 | `WebClient/Oscilloscope/adc_stream_metrics_client.html` | ADC stream metrics client (standalone page) |
 | `WebClient/Oscilloscope/stream_webClient.go` | Native Go console client (not built for the browser). Reads the server URL from the `LABSOFT_WS_URL` environment variable |
 | `WebClient/Oscilloscope/DOCS/` | Design notes, e.g. [software triggering and data path](WebClient/Oscilloscope/DOCS/Software_Triggering_and_WebClient.md) |
@@ -69,6 +69,8 @@ By default the client connects to `ws://lab2pi0host.local:8080/ws`. To use a dif
 ```
 
 (`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The page sets `LABSOFT_DEFER_FG_CONNECT` so the socket opens only after `labsoft-pi.js` resolves the Pi, then calls `LABSOFT_fgConnect()`. On disconnect or tab focus, the client retries with backoff. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
+
+The oscilloscope page loads the WASM client after `labsoft-pi.js` sets `LABSOFT_WS_URL` (subprotocol `adc-stream`). The WASM module reconnects with 1s→15s backoff; [`Oscilloscope.js`](WebClient/Oscilloscope/Oscilloscope.js) calls `LABSOFT_kickWsReconnect` when the browser goes online or the tab becomes visible, and disables reconnect on unload via `LABSOFT_setWsReconnectEnabled(false)`. After a drop, acquisition and front-end settings are pushed again through the existing JS resume/sync path (same idea as the function generator’s `pushUiStateToServer`).
 
 ### Rebuild the WebAssembly client
 

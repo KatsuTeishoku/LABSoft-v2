@@ -774,8 +774,6 @@ function armSingleCapture() {
 }
 
 function setupRunControls() {
-  // Keep Trigger_Mode as authored in HTML (default None); do not overwrite from
-  // the Run panel's Repeated/Screen/Record selector on first load.
   syncTriggerModeToRunPanel();
   if (isNoneTriggerMode()) {
     resetNoneTriggerViewAnchor();
@@ -1406,6 +1404,23 @@ window.ingestPacketMetrics = ingestPacketMetrics;
 window.ingestLivePing = ingestLivePing;
 window.ingestConnectionStatus = ingestConnectionStatus;
 window.ingestWsRxTotal = ingestWsRxTotal;
+
+function kickWsReconnect() {
+  if (typeof window.LABSOFT_kickWsReconnect === "function") {
+    window.LABSOFT_kickWsReconnect();
+  }
+}
+window.addEventListener("online", kickWsReconnect);
+document.addEventListener("visibilitychange", function () {
+  if (document.visibilityState === "visible") {
+    kickWsReconnect();
+  }
+});
+window.addEventListener("beforeunload", function () {
+  if (typeof window.LABSOFT_setWsReconnectEnabled === "function") {
+    window.LABSOFT_setWsReconnectEnabled(false);
+  }
+});
 
 function updateAcquisitionInfo() {
   if (!acquisitionInfo) {
