@@ -220,12 +220,19 @@ void ad9833_update(ad9833_t *d)
     uint16_t pw = (uint16_t)scaled;
     pw &= 0x0FFF;
 
-    /* v1 keeps B28 off. HLB = 0 selects the low 14 bits, then HLB = 1 selects the high 14. */
-    spi_write16(control_word(d, 0, 0));
+    /*
+     * v1's listing writes the low 14 bits with HLB clear. On this board that
+     * stored 0x29F1 (the 1 kHz low half) in the high half, which is about 16.4 MHz
+     * and aliases on a 100 kHz Discovery sample rate. The low half is written
+     * here with HLB set, and the high half with HLB clear. RESET stays on until
+     * both halves and the phase word are in, then the run/stop bit is applied.
+     */
+    spi_write16(control_word(d, 1, 1));
     spi_write16(REG_FREQ0 | (fw & 0x3FFF));
-    spi_write16(control_word(d, 0, 1));
+    spi_write16(control_word(d, 1, 0));
     spi_write16(REG_FREQ0 | ((fw >> 14) & 0x3FFF));
     spi_write16(REG_PHASE0 | pw);
+    spi_write16(control_word(d, 0, 0));
     d->initialized = 1;
 #ifndef FG_SIM
     clock_gettime(CLOCK_MONOTONIC, &t1);
