@@ -208,6 +208,10 @@ body {
     color: var(--ui-text-muted);
 }
 
+.fg_hw_note.fg_main_note {
+    margin: 0;
+}
+
 .fg_signal_buttons .fg_wave_btn {
     box-sizing: border-box;
     width: var(--fg-control-w-signal-col);
