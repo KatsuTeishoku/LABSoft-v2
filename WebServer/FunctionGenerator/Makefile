@@ -18,9 +18,9 @@ all: rpi_fg rpi_fg_web
 rpi_fg: rpi_fg.c ad9833.c ad9833.h
 	$(CC) $(CFLAGS) -o rpi_fg rpi_fg.c ad9833.c -lm
 
-rpi_fg_web: rpi_fg_web.c ad9833.c ad9833.h
+rpi_fg_web: rpi_fg_web.c ad9833.c ad9833.h fg_ws.h
 	@test -n "$(LWS_LIBS)" || { echo "libwebsockets-dev is required (sudo apt install libwebsockets-dev)"; exit 1; }
-	$(CC) $(CFLAGS) $(LWS_CFLAGS) -o rpi_fg_web rpi_fg_web.c ad9833.c $(LWS_LIBS) -lm
+	$(CC) $(CFLAGS) -DFG_STANDALONE $(LWS_CFLAGS) -o rpi_fg_web rpi_fg_web.c ad9833.c $(LWS_LIBS) -lm
 
 sim: rpi_fg_sim
 

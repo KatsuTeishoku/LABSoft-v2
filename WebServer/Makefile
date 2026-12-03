@@ -1,7 +1,7 @@
 # Build and run both LABSoft v2 servers on the Raspberry Pi.
 #
 #   make        oscilloscope server and function generator server (both C)
-#   make run    start both (oscilloscope :8080, function generator :8081). Ctrl+C stops both
+#   make run    start the server on :8080 (oscilloscope and function generator). Ctrl+C stops it
 #   make clean
 #
 #   SCOPE_ARGS="-W -H -K 12500000 -N 2000 -R 100000" make run
