@@ -373,7 +373,7 @@
             <script src="../Shared/wasm_exec.js"></script>
             <script>
                 window.LABSOFT_VREF = 5.0;
-                window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=7";
+                window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=8";
                 // Finds the Pi Zero 2W WebServer, then starts the WASM client.
                 LABSOFT_whenPiReady("adc-stream").then(function (host) {
                     window.LABSOFT_WS_URL = "ws://" + host + ":8080/ws";
@@ -383,7 +383,7 @@
                 });
             </script>
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=79"></script>
+            <script src="Oscilloscope.js?v=83"></script>
 
         </div>
     </div>
