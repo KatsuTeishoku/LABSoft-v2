@@ -84,14 +84,19 @@ static int json_number(const char *json, const char *key, double *out)
     return (end == val || !isfinite(*out)) ? -1 : 0;
 }
 
+static uint32_t last_apply_us;
+static uint32_t last_spi_us;
+
 static void format_state(const ad9833_t *d, char *out, size_t outlen)
 {
     double period = d->freq_hz > 0 ? 1.0 / d->freq_hz : 0;
     snprintf(out, outlen,
              "{\"type\":\"fg.state\",\"channel\":0,\"enabled\":%s,\"waveType\":\"%s\","
-             "\"frequency\":%.6f,\"actualFrequency\":%.6f,\"period\":%.9g,\"phase\":%.3f}",
+             "\"frequency\":%.6f,\"actualFrequency\":%.6f,\"period\":%.9g,\"phase\":%.3f,"
+             "\"spiUs\":%u,\"applyUs\":%u}",
              d->enabled ? "true" : "false", ad9833_wave_name(d->wave),
-             d->freq_hz, d->freq_actual, period, d->phase_deg);
+             d->freq_hz, d->freq_actual, period, d->phase_deg,
+             last_spi_us, last_apply_us);
 }
 
 static int hw_ready;
@@ -225,6 +230,7 @@ int main(void)
 
 #include <libwebsockets.h>
 #include <signal.h>
+#include <time.h>
 #include "fg_ws.h"
 
 typedef struct {
@@ -234,11 +240,19 @@ typedef struct {
     int force_state;
     char error[192];
     int has_error;
+    uint32_t recv_us;
 } fg_session;
 
 static ad9833_t dev;
 static char state_json[FG_MSG_MAX];
 static int state_gen = 1;
+
+static uint32_t mono_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)(t.tv_sec * 1000000L + t.tv_nsec / 1000L);
+}
 static const struct lws_protocols *fg_proto;
 
 static void publish_state(struct lws *wsi)
@@ -284,13 +298,22 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             break;
         ps->rx[ps->rx_len] = '\0';
         ps->rx_len = 0;
-        if (apply_command(&dev, ps->rx, ps->error, sizeof ps->error) != 0) {
-            ps->has_error = 1;
-            fprintf(stderr, "rejected: %s\n", ps->error);
-            lws_callback_on_writable(wsi);
-        } else {
-            publish_state(wsi);
-            fprintf(stderr, "%s\n", state_json);
+        {
+            uint32_t t0 = mono_us();
+            uint32_t seq0 = ad9833_update_count();
+            int rejected = apply_command(&dev, ps->rx, ps->error, sizeof ps->error) != 0;
+            last_apply_us = mono_us() - t0;
+            last_spi_us = ad9833_update_count() == seq0 ? 0 : ad9833_last_update_us();
+            ps->recv_us = t0;
+            fprintf(stderr, "FG_TIME apply_us=%u spi_us=%u\n", last_apply_us, last_spi_us);
+            if (rejected) {
+                ps->has_error = 1;
+                fprintf(stderr, "rejected: %s\n", ps->error);
+                lws_callback_on_writable(wsi);
+            } else {
+                publish_state(wsi);
+                fprintf(stderr, "%s\n", state_json);
+            }
         }
         break;
 
@@ -321,6 +344,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
                 memcpy(&buf[LWS_PRE], state_json, n);
                 if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_TEXT) < 0)
                     return -1;
+                if (ps->recv_us) {
+                    fprintf(stderr, "FG_TIME reply_us=%u\n", mono_us() - ps->recv_us);
+                    ps->recv_us = 0;
+                }
                 ps->saw_gen = state_gen;
                 ps->force_state = 0;
             }
@@ -344,6 +371,28 @@ int fg_hw_open(double mclk_hz, int baud_hz, double start_hz)
         return -2;
     }
     ad9833_update(&dev);
+    {
+        uint32_t min_us = UINT32_MAX, max_us = 0;
+        uint64_t sum_us = 0;
+        const int samples = 30;
+        int i;
+        for (i = 0; i < samples; i++) {
+            uint32_t us;
+            ad9833_set_wave(&dev, (i & 1) ? AD9833_TRIANGLE : AD9833_SINE);
+            ad9833_set_enabled(&dev, 1);
+            ad9833_update(&dev);
+            us = ad9833_last_update_us();
+            sum_us += us;
+            if (us < min_us) min_us = us;
+            if (us > max_us) max_us = us;
+        }
+        ad9833_set_wave(&dev, AD9833_SINE);
+        ad9833_set_frequency(&dev, start_hz);
+        ad9833_set_enabled(&dev, 0);
+        ad9833_update(&dev);
+        fprintf(stderr, "FG_TIME startup n=%d spi_us min=%u mean=%u max=%u\n",
+                samples, min_us, (uint32_t)(sum_us / samples), max_us);
+    }
     format_state(&dev, state_json, sizeof state_json);
     hw_ready = 1;
     return 0;

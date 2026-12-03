@@ -57,6 +57,10 @@ void ad9833_set_enabled(ad9833_t *d, int enabled);
 
 // Writes control, frequency and phase registers.
 void ad9833_update(ad9833_t *d);
+// Microseconds spent inside the most recent ad9833_update. 0 in the PC simulation.
+uint32_t ad9833_last_update_us(void);
+// Increments once per ad9833_update, so a caller can see whether this command wrote the chip.
+uint32_t ad9833_update_count(void);
 
 const char   *ad9833_wave_name(ad9833_wave_t wave);
 int           ad9833_wave_from_name(const char *name, ad9833_wave_t *wave);
