@@ -21,17 +21,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 [ -x "$SCOPE_DIR/rpi_adc_stream_web" ] || { echo "Missing $SCOPE_DIR/rpi_adc_stream_web. From the repo: cd WebServer && make" >&2; exit 1; }
-[ -x "$FG_DIR/rpi_fg" ]                || { echo "Missing $FG_DIR/rpi_fg. From the repo: cd WebServer && make" >&2; exit 1; }
-
-if [ ! -x "$FG_DIR/fg_server/fg_server" ]; then
-    if command -v go >/dev/null 2>&1; then
-        echo "Building fg_server..."
-        (cd "$FG_DIR/fg_server" && go build -o fg_server .) || exit 1
-    else
-        echo "Missing $FG_DIR/fg_server/fg_server and Go is not installed (see WebServer/FunctionGenerator/readme.md)." >&2
-        exit 1
-    fi
-fi
+[ -x "$FG_DIR/rpi_fg_web" ]            || { echo "Missing $FG_DIR/rpi_fg_web. From the repo: cd WebServer && make" >&2; exit 1; }
 
 sudo -v || exit 1     # ask for the password now, not in the middle of the output
 
@@ -40,14 +30,14 @@ cleanup() {
     trap '' INT TERM
     echo; echo "Stopping servers..."
     for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
+    pkill -INT -x rpi_fg_web 2>/dev/null
     sudo pkill -INT -x rpi_adc_stream_web 2>/dev/null
     wait 2>/dev/null
     exit 0
 }
 trap cleanup INT TERM
 
-# fg_server runs ./rpi_fg from the current directory
-(cd "$FG_DIR" && exec ./fg_server/fg_server $FG_ARGS 2>&1 | sed -u 's/^/[fg]    /') &
+(cd "$FG_DIR" && exec ./rpi_fg_web $FG_ARGS 2>&1 | sed -u 's/^/[fg]    /') &
 pids+=($!)
 
 (cd "$SCOPE_DIR" && exec sudo ./rpi_adc_stream_web $SCOPE_ARGS 2>&1 | sed -u 's/^/[scope] /') &
