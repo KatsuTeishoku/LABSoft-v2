@@ -24,6 +24,9 @@
   let reconnectDelayMs = 1000;
   let syncingFromServer = false;
   let lastError = "";
+  let sentAtMs = 0;
+  let lastRoundTripMs = 0;
+  let lastSpiUs = 0;
 
   const state = {
     enabled: false,
@@ -332,6 +335,12 @@
     if (lastError) {
       parts.push("Error: " + lastError);
     }
+    if (lastRoundTripMs > 0) {
+      parts.push(lastRoundTripMs.toFixed(1) + " ms round trip");
+    }
+    if (lastSpiUs > 0) {
+      parts.push((lastSpiUs / 1000).toFixed(2) + " ms on the Pi");
+    }
     parts.push("Channel " + CHANNEL);
     statusEl.textContent = parts.join(" · ");
   }
@@ -345,6 +354,7 @@
     try {
       ws.send(JSON.stringify(payload));
       lastError = "";
+      sentAtMs = performance.now();
       return true;
     } catch (err) {
       lastError = err.message || String(err);
@@ -386,6 +396,14 @@
         msg = JSON.parse(event.data);
       } catch (err) {
         return;
+      }
+      if (msg && (msg.type === "fg.state" || msg.type === "fg.error")) {
+        if (sentAtMs) {
+          lastRoundTripMs = performance.now() - sentAtMs;
+          sentAtMs = 0;
+          lastSpiUs = Number.isFinite(msg.spiUs) ? msg.spiUs : 0;
+          setStatus(ws.readyState === WebSocket.OPEN ? "Connected" : "Disconnected");
+        }
       }
       if (msg && msg.type === "fg.state") {
         if (typeof msg.channel === "number" && msg.channel !== CHANNEL) {
