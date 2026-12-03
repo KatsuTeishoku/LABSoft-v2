@@ -1518,7 +1518,7 @@ function rawAdcVoltsFrom12(adc12) {
 }
 
 // ---------------------------------------------------------------------------
-// Analog front end (see Oscilloscope/WebServer/docs/Oscilloscope_Hardware.md)
+// Analog front end (see WebServer/Oscilloscope/docs/Oscilloscope_Hardware.md)
 //
 // Each channel has a DG409 gain step (hardware input-to-ADC gain) and an AC/DC relay, both
 // driven by the Pi through the FRONTEND control frame. The scaling labels are the nominal gain
