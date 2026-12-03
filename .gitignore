@@ -27,6 +27,9 @@ Thumbs.db
 *.pem
 *.key
 
+# Local personal notes (never commit)
+Docs/
+
 # Papers / large documents
 *.pdf
 *.docx

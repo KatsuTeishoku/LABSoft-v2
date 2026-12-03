@@ -47,7 +47,8 @@ LABSoft-v2/
 | `WebClient/Oscilloscope/adc_stream_metrics_client.html` | ADC stream metrics client (standalone page) |
 | `WebClient/Oscilloscope/stream_webClient.go` | Native Go console client (not built for the browser). Reads the server URL from the `LABSOFT_WS_URL` environment variable |
 | `WebClient/Oscilloscope/DOCS/` | Design notes, e.g. [software triggering and data path](WebClient/Oscilloscope/DOCS/Software_Triggering_and_WebClient.md) |
-| `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI |
+| `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI (Signal Type + Timing panels, no waveform preview; WebSocket auto-reconnect via `LABSOFT_fgConnect` and `labsoft-pi.js`) |
+| `.cursor/rules/senior-engineer.mdc` | Project rule: 4-line plan, repo-accurate diffs, terminal verification before done |
 ### Run
 
 Serve the repository root with any static web server (the pages link to each other and to `WebClient/Shared/` with relative paths), then open a page in your browser:
@@ -67,7 +68,7 @@ By default the client connects to `ws://lab2pi0host.local:8080/ws`. To use a dif
 <script>window.LABSOFT_WS_URL = "ws://<pi-address>:8080/ws";</script>
 ```
 
-(`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
+(`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The page sets `LABSOFT_DEFER_FG_CONNECT` so the socket opens only after `labsoft-pi.js` resolves the Pi, then calls `LABSOFT_fgConnect()`. On disconnect or tab focus, the client retries with backoff. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
 
 ### Rebuild the WebAssembly client
 
