@@ -55,6 +55,22 @@ static inline void gpio_write(int pin, int v)
 }
 
 static long half_period_ns;
+#endif
+
+static uint32_t update_us;
+static uint32_t update_count;
+
+uint32_t ad9833_last_update_us(void)
+{
+    return update_us;
+}
+
+uint32_t ad9833_update_count(void)
+{
+    return update_count;
+}
+
+#ifndef FG_SIM
 
 static inline void delay_half(void)
 {
@@ -188,6 +204,10 @@ void ad9833_set_enabled(ad9833_t *d, int enabled)
 
 void ad9833_update(ad9833_t *d)
 {
+#ifndef FG_SIM
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+#endif
     /* v1 truncates (frequency * 2^28) / MCLK. */
     uint32_t fw = (uint32_t)(d->freq_hz * TWO_POW_28 / d->mclk_hz);
     if (fw > 0x0FFFFFFF)
@@ -207,6 +227,13 @@ void ad9833_update(ad9833_t *d)
     spi_write16(REG_FREQ0 | ((fw >> 14) & 0x3FFF));
     spi_write16(REG_PHASE0 | pw);
     d->initialized = 1;
+#ifndef FG_SIM
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    update_us = (uint32_t)((t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000L);
+#else
+    update_us = 0;
+#endif
+    update_count++;
 }
 
 static const struct { const char *name; ad9833_wave_t wave; } wave_names[] = {
