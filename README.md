@@ -110,11 +110,10 @@ The server also drives the oscilloscope front end: the AC/DC relay and the DG409
 
 ```bash
 cd ~/LABSoft-v2/WebServer
-make
-sudo ./Oscilloscope/rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
+make && make run
 ```
 
-`make` does not need root. The server does: DMA and SPI need `sudo`. `make run` starts the same binary through `sudo` inside `start-labsoft.sh`.
+`make` compiles as your user. `make run` calls `start-labsoft.sh`, which runs `sudo ./Oscilloscope/rpi_adc_stream_web`. Type your password when sudo asks. Ctrl+C stops the server. Do not run `sudo make run`: that would compile as root.
 
 Both servers are C and use libwebsockets. Building only one is `make -C Oscilloscope` or `make -C FunctionGenerator` from that same directory. Go is used only to build the oscilloscope WebAssembly client, not either server.
 
