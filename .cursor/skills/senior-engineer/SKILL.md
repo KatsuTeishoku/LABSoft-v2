@@ -5,6 +5,8 @@ description: Enforces a pre-edit plan, minimal repo-accurate diffs, and terminal
 
 # senior-engineer
 
+The same rules are **always on** in this repo via [`.cursor/rules/senior-engineer.mdc`](../../rules/senior-engineer.mdc).
+
 ## Before any file edit
 
 Write a **4-line plan** in the chat (exact headings):
