@@ -56,15 +56,17 @@ var (
 	currentSampleRate uint32
 	currentSampleCount uint32
 	pingIntervalID    js.Value
-	reconnectTimerID  js.Value
-	reconnectAttempt  uint32
-	handlersReady     bool
+	reconnectTimerID   js.Value
+	reconnectAttempt   uint32
+	reconnectBackoffMs int
+	reconnectEnabled   bool
+	handlersReady      bool
 )
 
 const (
 	defaultPingIntervalMs    = 2000
 	defaultReconnectBaseMs   = 1000
-	defaultReconnectMaxMs    = 30000
+	defaultReconnectMaxMs    = 15000
 )
 
 func main() {
@@ -77,6 +79,8 @@ func main() {
 	}
 	currentSampleRate = sampleRate
 	currentSampleCount = sampleCount
+	reconnectBackoffMs = defaultReconnectBaseMs
+	reconnectEnabled = true
 
 	logf("LabSoft WASM: ws=%s sampleCount=%d sampleRate=%d", configuredWsURL, sampleCount, sampleRate)
 
@@ -163,6 +167,28 @@ func main() {
 		return true
 	}))
 
+	js.Global().Set("LABSOFT_kickWsReconnect", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		kickReconnect()
+		return nil
+	}))
+
+	js.Global().Set("LABSOFT_setWsReconnectEnabled", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) > 0 && args[0].Truthy() {
+			reconnectEnabled = true
+			return nil
+		}
+		reconnectEnabled = false
+		clearReconnectTimer()
+		discardSocket(ws)
+		ws = js.Undefined()
+		return nil
+	}))
+
+	js.Global().Set("LABSOFT_scopeConnect", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		connectWebSocket()
+		return nil
+	}))
+
 	select {}
 }
 
@@ -174,6 +200,7 @@ func initWebSocketHandlers() {
 
 	onOpen = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		reconnectAttempt = 0
+		reconnectBackoffMs = defaultReconnectBaseMs
 		reportConnectionStatus(true, "Connected")
 		joinStreamAfterConnect()
 		return nil
@@ -191,12 +218,12 @@ func initWebSocketHandlers() {
 	})
 	onErr = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		logf("LabSoft WASM: websocket error")
-		handleDisconnect("Connection error")
+		handleDisconnect("Connection error · reconnecting…")
 		return nil
 	})
 	onClose = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
 		logf("LabSoft WASM: websocket closed")
-		handleDisconnect("Reconnecting")
+		handleDisconnect("Disconnected · reconnecting…")
 		return nil
 	})
 	reconnectTimerFn = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
@@ -206,14 +233,65 @@ func initWebSocketHandlers() {
 	})
 }
 
-func connectWebSocket() {
-	if !ws.IsUndefined() && !ws.IsNull() {
-		state := ws.Get("readyState").Int()
-		if state == 0 || state == 1 {
-			return
-		}
+func socketLive(sock js.Value) bool {
+	if sock.IsUndefined() || sock.IsNull() {
+		return false
 	}
+	state := sock.Get("readyState").Int()
+	return state == 0 || state == 1
+}
 
+func discardSocket(sock js.Value) {
+	if sock.IsUndefined() || sock.IsNull() {
+		return
+	}
+	defer func() { recover() }()
+	sock.Call("close")
+}
+
+func clearReconnectTimer() {
+	if !reconnectTimerID.IsUndefined() && !reconnectTimerID.IsNull() {
+		js.Global().Call("clearTimeout", reconnectTimerID)
+		reconnectTimerID = js.Undefined()
+	}
+}
+
+func reconnectMaxMs() int {
+	maxMs := int(getUint32Config("LABSOFT_RECONNECT_MAX_MS", defaultReconnectMaxMs))
+	baseMs := int(getUint32Config("LABSOFT_RECONNECT_BASE_MS", defaultReconnectBaseMs))
+	if baseMs < 250 {
+		baseMs = defaultReconnectBaseMs
+	}
+	if maxMs < baseMs {
+		maxMs = defaultReconnectMaxMs
+	}
+	return maxMs
+}
+
+func kickReconnect() {
+	if !reconnectEnabled {
+		return
+	}
+	if socketLive(ws) {
+		return
+	}
+	clearReconnectTimer()
+	reconnectBackoffMs = defaultReconnectBaseMs
+	reconnectAttempt = 0
+	connectWebSocket()
+}
+
+func connectWebSocket() {
+	if !reconnectEnabled {
+		return
+	}
+	if socketLive(ws) {
+		return
+	}
+	if !ws.IsUndefined() && !ws.IsNull() {
+		discardSocket(ws)
+	}
+	reportConnectionStatus(false, "Connecting…")
 	ws = js.Global().Get("WebSocket").New(configuredWsURL, []interface{}{"adc-stream"})
 	ws.Set("binaryType", "arraybuffer")
 	ws.Set("onopen", onOpen)
@@ -232,33 +310,28 @@ func handleDisconnect(detail string) {
 }
 
 func scheduleReconnect() {
+	if !reconnectEnabled {
+		return
+	}
+	if socketLive(ws) {
+		return
+	}
 	if !reconnectTimerID.IsUndefined() && !reconnectTimerID.IsNull() {
 		return
 	}
-	delayMs := reconnectDelayMs(reconnectAttempt)
+	maxMs := reconnectMaxMs()
+	delayMs := reconnectBackoffMs
+	if delayMs > maxMs {
+		delayMs = maxMs
+	}
 	reconnectAttempt++
 	logf("LabSoft WASM: reconnect in %d ms (attempt %d)", delayMs, reconnectAttempt)
-	reportConnectionStatus(false, fmt.Sprintf("Reconnecting in %d s", (delayMs+999)/1000))
 	reconnectTimerID = js.Global().Call("setTimeout", reconnectTimerFn, delayMs)
-}
-
-func reconnectDelayMs(attempt uint32) int {
-	baseMs := int(getUint32Config("LABSOFT_RECONNECT_BASE_MS", defaultReconnectBaseMs))
-	maxMs := int(getUint32Config("LABSOFT_RECONNECT_MAX_MS", defaultReconnectMaxMs))
-	if baseMs < 250 {
-		baseMs = defaultReconnectBaseMs
+	next := reconnectBackoffMs * 2
+	if next > maxMs {
+		next = maxMs
 	}
-	if maxMs < baseMs {
-		maxMs = defaultReconnectMaxMs
-	}
-	delay := baseMs
-	for i := uint32(0); i < attempt && delay < maxMs; i++ {
-		delay *= 2
-	}
-	if delay > maxMs {
-		delay = maxMs
-	}
-	return delay
+	reconnectBackoffMs = next
 }
 
 func joinStreamAfterConnect() {
