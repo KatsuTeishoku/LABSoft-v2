@@ -21,7 +21,6 @@ body {
     color: var(--ui-text);
     --fg-scale: var(--fg-ui-scale, 1.1);
     --fg-font-scale: 1.2;
-    --fg-preview-label-scale: 1.3;
     --fg-wave-scale: 1.45;
 }
 
@@ -58,9 +57,28 @@ body {
 }
 
 .fg_main {
+    --fg-control-w-signal-col: 50%;
+    --fg-control-w-timing-col: 57.5%;
+    --fg-control-pad-y: calc(12px * var(--fg-scale));
+    --fg-control-pad-x: calc(10px * var(--fg-scale));
+    --fg-control-radius: calc(8px * var(--fg-scale));
+    --fg-control-min-h: max(
+        calc(72px * var(--fg-scale)),
+        calc(
+            2 * var(--fg-control-pad-y)
+            + (8px * var(--fg-scale))
+            + (22px * var(--fg-scale) * var(--fg-wave-scale))
+            + (0.95rem * var(--fg-scale) * var(--fg-font-scale))
+        )
+    );
+    --fg-wave-stack-h: calc(
+        4 * var(--fg-control-min-h)
+        + 3 * calc(8px * var(--fg-scale))
+    );
     grid-row: 3;
     display: grid;
-    grid-template-columns: minmax(0, 14fr) minmax(0, 3fr) minmax(0, 3fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
     gap: calc(10px * var(--fg-scale));
     padding: calc(10px * var(--fg-scale));
     min-height: 0;
@@ -78,72 +96,102 @@ body {
     border-radius: calc(8px * var(--fg-scale));
 }
 
-.fg_col_preview {
+.fg_signal_panel {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    position: relative;
     display: flex;
     flex-direction: column;
-}
-
-.fg_preview_frame {
-    position: relative;
-    flex: 1 1 auto;
+    justify-content: center;
+    align-items: stretch;
     min-height: 0;
-    background: #000;
-    border: 1px solid #333;
-    border-radius: calc(4px * var(--fg-scale));
     overflow: hidden;
 }
 
-.fg_preview_canvas {
-    display: block;
-    width: 100%;
-    height: 100%;
-}
-
-.fg_preview_overlay {
+.fg_panel_title_float {
     position: absolute;
-    top: calc(8px * var(--fg-scale));
-    left: calc(8px * var(--fg-scale));
-    right: calc(48px * var(--fg-scale));
-    z-index: 2;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: calc(10px * var(--fg-scale));
+    left: 0;
+    right: 0;
+    margin: 0;
+    text-align: center;
     pointer-events: none;
+    top: calc((50% - var(--fg-wave-stack-h) / 2) / 2);
+    transform: translateY(-50%);
 }
 
-.fg_running_badge {
-    display: inline-block;
-    padding: calc(4px * var(--fg-scale)) calc(10px * var(--fg-scale));
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
-    font-weight: 600;
-    border-radius: calc(4px * var(--fg-scale));
+.fg_signal_buttons {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-rows: repeat(4, var(--fg-control-min-h));
+    row-gap: calc(8px * var(--fg-scale));
+    width: 100%;
+    height: var(--fg-wave-stack-h);
 }
 
-.fg_running_badge.fg_state_running {
-    color: #fff;
-    background: #2e7d32;
-    border: 1px solid #43a047;
+.fg_timing_panel {
+    grid-column: 2 / 4;
+    grid-row: 1 / 3;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    min-height: 0;
+    overflow: hidden;
 }
 
-.fg_running_badge.fg_state_stop {
-    color: #fff;
-    background: #c62828;
-    border: 1px solid #e53935;
+.fg_timing_fields {
+    flex: 0 0 auto;
+    width: 100%;
+    height: var(--fg-wave-stack-h);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: repeat(4, var(--fg-control-min-h));
+    column-gap: calc(10px * var(--fg-scale));
+    row-gap: calc(8px * var(--fg-scale));
+    align-items: stretch;
 }
 
-.fg_output_label {
-    font-family: monospace;
-    font-size: calc(1rem * var(--fg-scale) * var(--fg-font-scale));
-    color: var(--ui-ch1);
+.fg_timing_col {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    text-align: center;
+}
+
+.fg_col_frequency {
+    grid-column: 1;
+    grid-row: 2;
+}
+
+.fg_col_period {
+    grid-column: 2;
+    grid-row: 2;
+}
+
+.fg_main_note {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin: 0;
+    padding: calc(4px * var(--fg-scale)) calc(6px * var(--fg-scale)) 0;
+    text-align: center;
 }
 
 .fg_section_title {
     margin: 0 0 calc(12px * var(--fg-scale));
-    font-size: calc(1rem * var(--fg-scale) * var(--fg-font-scale));
+    font-size: calc(1rem * var(--fg-scale) * var(--fg-font-scale) * 2.25);
     font-weight: 600;
     color: var(--ui-text-strong);
     text-align: center;
+}
+
+.fg_section_title_merged {
+    margin-bottom: 0;
 }
 
 .fg_field_label {
@@ -160,30 +208,26 @@ body {
     color: var(--ui-text-muted);
 }
 
-.fg_col_timing p.fg_hw_note {
-    text-align: left;
-}
-
-.fg_col_wave,
-.fg_col_timing {
-    display: flex;
-    flex-direction: column;
-    gap: calc(8px * var(--fg-scale));
-    overflow-y: auto;
-    text-align: center;
+.fg_signal_buttons .fg_wave_btn {
+    box-sizing: border-box;
+    width: var(--fg-control-w-signal-col);
+    margin-left: calc((100% - var(--fg-control-w-signal-col)) / 2);
+    margin-right: calc((100% - var(--fg-control-w-signal-col)) / 2);
+    min-height: 0;
+    height: 100%;
 }
 
 .fg_wave_btn {
     box-sizing: border-box;
     width: 100%;
-    padding: calc(12px * var(--fg-scale)) calc(10px * var(--fg-scale));
+    padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
     font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
     font-weight: 500;
     text-align: center;
     color: var(--ui-btn-text);
     background-color: var(--ui-btn-bg);
     border: 2px solid var(--ui-btn-border);
-    border-radius: calc(8px * var(--fg-scale));
+    border-radius: var(--fg-control-radius);
     cursor: pointer;
     display: flex;
     flex-direction: column;
@@ -227,10 +271,31 @@ body {
     box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 45%, transparent);
 }
 
-.fg_col_timing .scope_field {
-    padding: calc(5px * var(--fg-scale)) calc(8px * var(--fg-scale));
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
-    border-radius: calc(4px * var(--fg-scale));
+.fg_col_frequency .fg_field_label,
+.fg_col_period .fg_field_label {
+    position: absolute;
+    left: 0;
+    right: 0;
+    box-sizing: border-box;
+    width: var(--fg-control-w-timing-col);
+    margin: 0 auto;
+    bottom: calc(50% + var(--fg-control-min-h) / 2 + calc(4px * var(--fg-scale)));
+    font-size: calc(0.9rem * var(--fg-scale) * var(--fg-font-scale) * 1.5);
+    font-weight: 500;
+    text-align: center;
+    pointer-events: none;
+}
+
+.fg_col_frequency .scope_field,
+.fg_col_period .scope_field {
+    box-sizing: border-box;
+    width: var(--fg-control-w-timing-col);
+    margin: 0;
+    min-height: var(--fg-control-min-h);
+    padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
+    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 2.25);
+    border-radius: var(--fg-control-radius);
+    text-align: center;
 }
 
 .fg_status {
@@ -317,6 +382,16 @@ body {
     background: linear-gradient(180deg, #8ce99a 0%, #37b24d 100%);
 }
 
+.fg_header .scope_run_btn_run {
+    background: linear-gradient(180deg, #4dabf7 0%, #1c7ed6 100%);
+    border-color: #1864ab;
+    box-shadow: 0 2px 6px rgba(28, 126, 214, 0.3);
+}
+
+.fg_header .scope_run_btn_run:hover {
+    background: linear-gradient(180deg, #74c0fc 0%, #339af0 100%);
+}
+
 @media (max-width: 960px) {
     html,
     body {
@@ -332,13 +407,38 @@ body {
 
     .fg_main {
         grid-template-columns: 1fr;
+        grid-template-rows: auto auto auto;
         overflow: visible;
     }
 
-    .fg_preview_frame {
-        min-height: 180px;
-        height: 28vh;
-        flex: 0 0 auto;
+    .fg_signal_panel {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .fg_timing_panel {
+        grid-column: 1;
+        grid-row: 2;
+    }
+
+    .fg_timing_fields {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto auto;
+        height: auto;
+        row-gap: calc(10px * var(--fg-scale));
+    }
+
+    .fg_col_frequency,
+    .fg_col_period {
+        grid-row: auto;
+        grid-column: 1;
+        justify-content: center;
+        height: auto;
+    }
+
+    .fg_main_note {
+        grid-column: 1;
+        grid-row: 3;
     }
 
     .fg_wave_btn {

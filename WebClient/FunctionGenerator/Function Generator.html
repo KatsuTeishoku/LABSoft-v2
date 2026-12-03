@@ -6,7 +6,7 @@
     <title>Function Generator — LABSoft</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="../Shared/ui-theme.css?v=4" type="text/css" />
-    <link rel="stylesheet" href="Function Generator.css?v=16" type="text/css" />
+    <link rel="stylesheet" href="Function Generator.css?v=44" type="text/css" />
     <script>
       (function () {
         try {
@@ -66,19 +66,9 @@
         </header>
 
         <main class="fg_main">
-            <section class="fg_col fg_col_preview" id="fg_preview_panel">
-                <div class="fg_preview_frame">
-                    <div class="fg_preview_overlay">
-                        <span id="fg_running_badge" class="fg_running_badge fg_state_stop">Stop</span>
-                        <span id="fg_output_label" class="fg_output_label">Output 100 Hz</span>
-                    </div>
-                    <canvas id="fg_preview_canvas" class="fg_preview_canvas" aria-label="Waveform preview"></canvas>
-                </div>
-                <p class="fg_hw_note">Amplitude and offset are set on the hardware potentiometers.</p>
-            </section>
-
-            <section class="fg_col fg_col_wave" id="fg_wave_buttons">
-                <h2 class="fg_section_title">Signal Type</h2>
+            <section class="fg_col fg_signal_panel" id="fg_wave_buttons">
+                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Signal Type</h2>
+                <div class="fg_signal_buttons">
                 <button type="button" class="fg_wave_btn selected" data-wave="sine" aria-pressed="true">
                     <svg class="fg_wave_symbol" viewBox="0 0 48 24" aria-hidden="true">
                         <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
@@ -106,34 +96,40 @@
                     </svg>
                     <span class="fg_wave_label">DC Wave</span>
                 </button>
+                </div>
             </section>
 
-            <section class="fg_col fg_col_timing" id="fg_timing_controls">
-                <h2 class="fg_section_title">Timing</h2>
-                <p class="fg_field_label">Frequency</p>
-                <input type="text" inputmode="text" id="FG_Frequency" class="scope_field" value="100 Hz"
-                    autocomplete="off"
-                    title="Type a value (0.1 Hz – 12.5 MHz), or scroll up/down to step"
-                    data-field-kind="frequency"
-                    data-min="0.1" data-max="12500000"
-                    data-step-values="1 Hz,2 Hz,5 Hz,10 Hz,20 Hz,50 Hz,100 Hz,200 Hz,500 Hz,1 kHz,2 kHz,5 kHz,10 kHz,20 kHz,50 kHz,100 kHz,200 kHz,500 kHz,1 MHz">
-
-                <p class="fg_field_label">Period</p>
-                <input type="text" inputmode="text" id="FG_Period" class="scope_field" value="10 ms"
-                    autocomplete="off"
-                    title="Type a value, or scroll up/down to step (linked to frequency)"
-                    data-field-kind="period"
-                    data-min="0.00000008" data-max="10"
-                    data-step-values="100 us,200 us,500 us,1 ms,2 ms,5 ms,10 ms,20 ms,50 ms,100 ms,200 ms,500 ms,1 s,2 s,5 s">
-
-                <p class="fg_hw_note">Preview uses 0 V offset and 1 V amplitude (hardware potentiometers set the actual output).</p>
+            <section class="fg_col fg_timing_panel" id="fg_timing_panel">
+                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Timing</h2>
+                <div class="fg_timing_fields">
+                    <div class="fg_timing_col fg_col_frequency" id="fg_frequency_control">
+                        <p class="fg_field_label">Frequency</p>
+                        <input type="text" inputmode="text" id="FG_Frequency" class="scope_field" value="100 Hz"
+                            autocomplete="off"
+                            title="Type a value (0.1 Hz – 12.5 MHz), or scroll up/down to step"
+                            data-field-kind="frequency"
+                            data-min="0.1" data-max="12500000"
+                            data-step-values="1 Hz,2 Hz,5 Hz,10 Hz,20 Hz,50 Hz,100 Hz,200 Hz,500 Hz,1 kHz,2 kHz,5 kHz,10 kHz,20 kHz,50 kHz,100 kHz,200 kHz,500 kHz,1 MHz">
+                    </div>
+                    <div class="fg_timing_col fg_col_period" id="fg_period_control">
+                        <p class="fg_field_label">Period</p>
+                        <input type="text" inputmode="text" id="FG_Period" class="scope_field" value="10 ms"
+                            autocomplete="off"
+                            title="Type a value, or scroll up/down to step (linked to frequency)"
+                            data-field-kind="period"
+                            data-min="0.00000008" data-max="10"
+                            data-step-values="100 us,200 us,500 us,1 ms,2 ms,5 ms,10 ms,20 ms,50 ms,100 ms,200 ms,500 ms,1 s,2 s,5 s">
+                    </div>
+                </div>
             </section>
+
+            <p class="fg_hw_note fg_main_note">The amplitude and vertical offset can be adjusted using the potentiometers on the function generator module.</p>
         </main>
 
         <footer id="FG_Status" class="fg_status">Connecting…</footer>
     </div>
 
-    <script src="FunctionGenerator.js?v=16"></script>
+    <script src="FunctionGenerator.js?v=19"></script>
     <script>
         window.LABSOFT_FG_CHANNEL = 0;
         LABSOFT_whenPiReady("fg").then(function (host) {

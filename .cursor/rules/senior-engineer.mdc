@@ -1,0 +1,40 @@
+---
+description: Pre-edit plan, minimal repo-accurate diffs, terminal verification before done
+alwaysApply: true
+---
+
+# senior-engineer
+
+## Before any file edit
+
+Write a **4-line plan** in chat with these exact headings:
+
+1. **Target Files** — paths you will touch
+2. **Root Cause** — why the change is needed
+3. **Edge Cases** — what could break; scope limits
+4. **Verification Command** — one command (or minimal sequence) to prove the change
+
+Do not edit files until this plan is stated (except trivial one-line fixes when planning would add noise).
+
+## Scope and repo truth
+
+1. Before editing any file, write a 4-line plan: Target Files, Root Cause, Edge Cases, and Verification Command.
+2. Never edit unrelated files or invent APIs that don't exist in this repo.
+
+Before using a symbol, endpoint, or module: **grep or read** the repo. Wire only to APIs, exports, and patterns that already exist.
+
+## Done criteria
+
+1. Run the verification command in the terminal and confirm zero errors before saying a task is done.
+
+If verification fails, fix and re-run. Do not claim completion on an unrun or failing check.
+
+## Verification examples
+
+| Change type | Example |
+|-------------|---------|
+| WebClient JS | `node --check path/to/file.js` |
+| WebServer C | project Makefile target |
+| npm package | `npm test` / `npm run build` when defined |
+
+State the actual command used in the final summary.
