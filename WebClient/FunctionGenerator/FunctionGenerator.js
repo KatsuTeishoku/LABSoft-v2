@@ -3,10 +3,6 @@
 
   const FG_MIN_HZ = 0.1;
   const FG_MAX_HZ = 12500000;
-  const PREVIEW_OFFSET_V = 0;
-  const PREVIEW_AMP_V = 1;
-  const PREVIEW_Y_MIN = -2.5;
-  const PREVIEW_Y_MAX = 2.5;
   const CHANNEL = typeof window.LABSOFT_FG_CHANNEL === "number" ? window.LABSOFT_FG_CHANNEL : 0;
   const WS_URL = window.LABSOFT_FG_WS_URL || "ws://lab2pi0host.local:8080/ws";
 
@@ -14,14 +10,13 @@
   const statusEl = document.getElementById("FG_Status");
   const freqInput = document.getElementById("FG_Frequency");
   const periodInput = document.getElementById("FG_Period");
-  const previewCanvas = document.getElementById("fg_preview_canvas");
-  const runningBadge = document.getElementById("fg_running_badge");
-  const outputLabel = document.getElementById("fg_output_label");
   const waveButtons = Array.from(document.querySelectorAll(".fg_wave_btn"));
 
   let ws = null;
   let reconnectTimer = null;
   let reconnectDelayMs = 1000;
+  let reconnectEnabled = true;
+  let hasConnectedBefore = false;
   let syncingFromServer = false;
   let lastError = "";
   let sentAtMs = 0;
@@ -34,44 +29,6 @@
     frequency: 100,
     period: 0.01,
   };
-
-  function getUiScale() {
-    if (typeof window.LABSOFT_getUiScale === "function") {
-      return window.LABSOFT_getUiScale();
-    }
-    return 1.1;
-  }
-
-  function getFgFontScale() {
-    const root = document.querySelector(".fg_parent");
-    if (!root) {
-      return 1.2;
-    }
-    const scale = parseFloat(getComputedStyle(root).getPropertyValue("--fg-font-scale"));
-    return Number.isFinite(scale) && scale > 0 ? scale : 1.2;
-  }
-
-  function getPreviewUiScale() {
-    return getUiScale() * getFgFontScale();
-  }
-
-  function getPreviewLabelScale() {
-    const root = document.querySelector(".fg_parent");
-    if (!root) {
-      return 1.3;
-    }
-    const scale = parseFloat(getComputedStyle(root).getPropertyValue("--fg-preview-label-scale"));
-    return Number.isFinite(scale) && scale > 0 ? scale : 1.3;
-  }
-
-  function getPreviewLabelFontPx() {
-    return 14 * getPreviewUiScale() * (getPreviewLabelScale() / 1.3);
-  }
-
-  function getTraceColor() {
-    const value = getComputedStyle(document.documentElement).getPropertyValue("--ui-ch1").trim();
-    return value || "#ffd700";
-  }
 
   function formatNumber(value) {
     if (!Number.isFinite(value)) {
@@ -349,6 +306,7 @@
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       lastError = "Not connected";
       setStatus("Disconnected");
+      scheduleReconnect();
       return false;
     }
     try {
@@ -367,24 +325,64 @@
     return window.LABSOFT_FG_WS_URL || WS_URL;
   }
 
-  function connectWebSocket() {
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+  function isWsLive(sock) {
+    return sock && (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING);
+  }
+
+  function discardSocket(sock) {
+    if (!sock) {
       return;
     }
-    setStatus("Connecting…");
     try {
-      ws = new WebSocket(currentWsUrl(), "fg");
+      sock.close();
+    } catch (err) { /* already closing */ }
+  }
+
+  function pushUiStateToServer() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    sendCommand({ cmd: "fg.setWaveType", channel: CHANNEL, waveType: state.waveType });
+    sendCommand({ cmd: "fg.setFrequency", channel: CHANNEL, frequency: state.frequency });
+    if (state.enabled) {
+      sendCommand({ cmd: "fg.run", channel: CHANNEL });
+    } else {
+      sendCommand({ cmd: "fg.stop", channel: CHANNEL });
+    }
+  }
+
+  function connectWebSocket() {
+    if (!reconnectEnabled) {
+      return;
+    }
+    if (isWsLive(ws)) {
+      return;
+    }
+    discardSocket(ws);
+    ws = null;
+    setStatus("Connecting…");
+    let socket;
+    try {
+      socket = new WebSocket(currentWsUrl(), "fg");
     } catch (err) {
       lastError = err.message || String(err);
       scheduleReconnect();
       return;
     }
+    ws = socket;
 
     ws.addEventListener("open", function () {
+      if (ws !== socket) {
+        return;
+      }
       reconnectDelayMs = 1000;
       lastError = "";
       setStatus("Connected");
       sendCommand({ cmd: "fg.getState", channel: CHANNEL });
+      if (hasConnectedBefore) {
+        pushUiStateToServer();
+      }
+      hasConnectedBefore = true;
     });
 
     ws.addEventListener("message", function (event) {
@@ -415,26 +413,71 @@
 
     ws.addEventListener("close", function () {
       setStatus("Disconnected");
+      if (ws === socket) {
+        ws = null;
+      }
+      setStatus("Disconnected · reconnecting…");
       scheduleReconnect();
     });
 
     ws.addEventListener("error", function () {
+      if (ws !== socket) {
+        return;
+      }
       lastError = "WebSocket error";
-      setStatus("Connection error");
+      setStatus("Connection error · reconnecting…");
+      scheduleReconnect();
     });
   }
 
   function scheduleReconnect() {
+    if (!reconnectEnabled) {
+      return;
+    }
+    if (isWsLive(ws)) {
+      return;
+    }
     if (reconnectTimer) {
       return;
     }
+    const delay = reconnectDelayMs;
     reconnectTimer = setTimeout(function () {
       reconnectTimer = null;
       connectWebSocket();
-    }, reconnectDelayMs);
+    }, delay);
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, 15000);
   }
 
+  function kickReconnect() {
+    if (!reconnectEnabled) {
+      return;
+    }
+    if (isWsLive(ws)) {
+      return;
+    }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectDelayMs = 1000;
+    connectWebSocket();
+  }
+
+  window.addEventListener("online", kickReconnect);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") {
+      kickReconnect();
+    }
+  });
+  window.addEventListener("beforeunload", function () {
+    reconnectEnabled = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    discardSocket(ws);
+    ws = null;
+  });
   function applyServerState(msg) {
     syncingFromServer = true;
     try {
@@ -470,7 +513,6 @@
         }
       }
       updateOutputLabel();
-      drawPreview();
     } finally {
       syncingFromServer = false;
     }
@@ -485,11 +527,6 @@
     runButton.classList.toggle("scope_run_btn_run", running);
     runButton.classList.toggle("scope_run_btn_stop", !running);
     runButton.setAttribute("aria-pressed", running ? "true" : "false");
-    if (runningBadge) {
-      runningBadge.textContent = running ? "Running" : "Stop";
-      runningBadge.classList.toggle("fg_state_running", running);
-      runningBadge.classList.toggle("fg_state_stop", !running);
-    }
     waveButtons.forEach(function (btn) {
       btn.classList.toggle("running", running);
     });
@@ -505,9 +542,7 @@
   }
 
   function updateOutputLabel() {
-    if (outputLabel) {
-      outputLabel.textContent = "Output " + formatFrequency(state.frequency);
-    }
+    /* preview/output label removed */
   }
 
   function onFrequencyCommit(hz) {
@@ -523,7 +558,6 @@
     }
     syncingFromServer = false;
     updateOutputLabel();
-    drawPreview();
     sendCommand({ cmd: "fg.setFrequency", channel: CHANNEL, frequency: hz });
   }
 
@@ -544,175 +578,7 @@
     }
     syncingFromServer = false;
     updateOutputLabel();
-    drawPreview();
     sendCommand({ cmd: "fg.setPeriod", channel: CHANNEL, period: seconds });
-  }
-
-  function waveVoltageAt(t, frequency, waveType) {
-    const f = frequency;
-    const offset = PREVIEW_OFFSET_V;
-    const amp = PREVIEW_AMP_V;
-
-    if (waveType === "dc") {
-      return offset;
-    }
-
-    const period = 1 / f;
-    const tNorm = (t % period + period) % period;
-    const frac = tNorm / period;
-
-    if (waveType === "sine") {
-      return offset + amp * Math.sin(2 * Math.PI * f * t);
-    }
-    if (waveType === "triangle") {
-      if (frac < 0.5) {
-        return offset - amp + (4 * amp * frac);
-      }
-      return offset + amp - (4 * amp * (frac - 0.5));
-    }
-    if (waveType === "square") {
-      return frac < 0.5 ? offset + amp : offset - amp;
-    }
-    return offset;
-  }
-
-  function getPreviewWindowSec() {
-    const f = state.frequency;
-    if (!Number.isFinite(f) || f <= 0) {
-      return 0.02;
-    }
-    return Math.max(2 / f, 0.02);
-  }
-
-  function chooseTimeUnit(spanSeconds) {
-    if (spanSeconds >= 1) {
-      return { unit: "s", scale: 1 };
-    }
-    if (spanSeconds >= 1e-3) {
-      return { unit: "ms", scale: 1e-3 };
-    }
-    return { unit: "us", scale: 1e-6 };
-  }
-
-  function drawPreview() {
-    if (!previewCanvas) {
-      return;
-    }
-    const frame = previewCanvas.parentElement;
-    const rect = frame ? frame.getBoundingClientRect() : previewCanvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(1, Math.floor(rect.width));
-    const height = Math.max(1, Math.floor(rect.height));
-
-    if (previewCanvas.width !== Math.floor(width * dpr) || previewCanvas.height !== Math.floor(height * dpr)) {
-      previewCanvas.width = Math.floor(width * dpr);
-      previewCanvas.height = Math.floor(height * dpr);
-      previewCanvas.style.width = width + "px";
-      previewCanvas.style.height = height + "px";
-    }
-
-    const ctx = previewCanvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, width, height);
-
-    const ui = getPreviewUiScale();
-    const labelPx = getPreviewLabelFontPx();
-    const padLeft = Math.max(44 * ui, labelPx * 3.4);
-    const padRight = 40 * ui;
-    const padTop = Math.max(52 * ui, labelPx * 3.8);
-    const padBottom = Math.max(28 * ui, labelPx * 2.1);
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-    if (plotW <= 0 || plotH <= 0) {
-      return;
-    }
-
-    const windowSec = getPreviewWindowSec();
-    const timeInfo = chooseTimeUnit(windowSec);
-    const yMin = PREVIEW_Y_MIN;
-    const yMax = PREVIEW_Y_MAX;
-    const ySpan = yMax - yMin;
-    const traceColor = getTraceColor();
-
-    function xForTime(t) {
-      return padLeft + (t / windowSec) * plotW;
-    }
-    function yForVolts(v) {
-      return padTop + (1 - (v - yMin) / ySpan) * plotH;
-    }
-
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    const gridColor = isDark ? "rgba(180,180,180,0.35)" : "rgba(120,120,120,0.45)";
-    const labelColor = isDark ? "#aaa" : "#888";
-
-    ctx.save();
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1 * ui;
-    ctx.setLineDash([2, 4]);
-
-    for (let v = yMin; v <= yMax + 0.001; v += 0.5) {
-      const y = yForVolts(v);
-      ctx.beginPath();
-      ctx.moveTo(padLeft, y);
-      ctx.lineTo(padLeft + plotW, y);
-      ctx.stroke();
-    }
-
-    const majorTimeStep = windowSec / 10;
-    for (let i = 0; i <= 10; i++) {
-      const t = i * majorTimeStep;
-      const x = xForTime(t);
-      ctx.beginPath();
-      ctx.moveTo(x, padTop);
-      ctx.lineTo(x, padTop + plotH);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    ctx.fillStyle = labelColor;
-    ctx.font = getPreviewLabelFontPx() + "px monospace";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    for (let v = yMin; v <= yMax + 0.001; v += 1) {
-      ctx.fillText(v + " V", padLeft - 6 * ui, yForVolts(v));
-    }
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    for (let i = 0; i <= 10; i += 2) {
-      const t = i * majorTimeStep;
-      const displayT = t / timeInfo.scale;
-      ctx.fillText(formatNumber(displayT) + " " + timeInfo.unit, xForTime(t), padTop + plotH + 6 * ui);
-    }
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padLeft, padTop, plotW, plotH);
-    ctx.clip();
-
-    ctx.strokeStyle = traceColor;
-    ctx.lineWidth = 2 * ui;
-    ctx.beginPath();
-    const samples = Math.max(200, Math.floor(plotW));
-    for (let i = 0; i <= samples; i++) {
-      const t = (i / samples) * windowSec;
-      const v = waveVoltageAt(t, state.frequency, state.waveType);
-      const x = xForTime(t);
-      const y = yForVolts(v);
-      if (i === 0) {
-        ctx.moveTo(x, y);
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.strokeStyle = "#555";
-    ctx.lineWidth = 1 * ui;
-    ctx.strokeRect(padLeft, padTop, plotW, plotH);
   }
 
   if (runButton) {
@@ -737,7 +603,6 @@
       }
       state.waveType = wave;
       updateWaveButtons();
-      drawPreview();
       sendCommand({ cmd: "fg.setWaveType", channel: CHANNEL, waveType: wave });
     });
   });
@@ -745,23 +610,8 @@
   setupScopeField(freqInput, onFrequencyCommit);
   setupScopeField(periodInput, onPeriodCommit);
 
-  if (previewCanvas && previewCanvas.parentElement && typeof ResizeObserver !== "undefined") {
-    const ro = new ResizeObserver(function () {
-      drawPreview();
-    });
-    ro.observe(previewCanvas.parentElement);
-  } else {
-    window.addEventListener("resize", drawPreview);
-  }
-
-  window.addEventListener("labsoft-ui-scale-change", drawPreview);
-  window.LABSOFT_fgOnThemeChange = drawPreview;
-  window.LABSOFT_fgOnUiScaleChange = drawPreview;
-
   updateRunButton();
   updateWaveButtons();
-  updateOutputLabel();
-  drawPreview();
   window.LABSOFT_fgConnect = connectWebSocket;
   if (!window.LABSOFT_DEFER_FG_CONNECT) {
     connectWebSocket();
