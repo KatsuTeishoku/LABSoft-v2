@@ -1,6 +1,6 @@
 # Function Generator WebServer
 
-C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `FunctionGenerator.js`.
+C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `WebClient/FunctionGenerator/FunctionGenerator.js` (no local waveform preview; controls only).
 
 ```
 Browser (Function Generator.html)  subprotocol "fg"
@@ -46,7 +46,7 @@ In the Aug 2025 schematic they are analog knobs, not digipots (the 2022 netlist 
 | Offset | RV7 (10 kΩ) across ±12 V through R2/R4 | bias of the second stage, about ±6 V at the wiper, doubled at the output |
 | Offset trim | RV8 (10 kΩ) via R11 | cancels the AD9833's own DC level in the first stage |
 
-So the server controls waveform, frequency, phase and run/stop only. This matches what the Function Generator page offers.
+So the server controls waveform, frequency, phase and run/stop only. This matches what the Function Generator page offers. Amplitude and offset are explained in the page footer; they are adjusted on the module potentiometers, not in the browser.
 
 ## Behaviour
 

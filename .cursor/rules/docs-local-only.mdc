@@ -1,0 +1,23 @@
+---
+description: Docs/ is local-only — never stage, commit, or push
+alwaysApply: true
+---
+
+# Docs/ is local only
+
+The repository directory **`Docs/`** is for personal notes on this machine only.
+
+## Required behavior
+
+- **Never** `git add` any path under `Docs/`.
+- **Never** include `Docs/` in a commit.
+- **Never** push commits that contain `Docs/`.
+- If the user asks to update markdown in `Docs/`, edit files locally only unless they explicitly say to change tracked docs elsewhere (e.g. `README.md`, `WebServer/**/readme.md`).
+
+## When the user asks to "commit everything"
+
+Stage and commit tracked project files only. Do **not** suggest adding `Docs/` as an option.
+
+## Optional safety
+
+`Docs/` may appear in `.gitignore`; do not remove that entry without the user asking.
