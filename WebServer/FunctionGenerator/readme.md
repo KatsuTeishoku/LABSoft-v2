@@ -1,19 +1,16 @@
 # Function Generator WebServer
 
-C + Go + WebSocket backend for the Lab in a Box function generator on a Raspberry Pi Zero 2W.
+C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `FunctionGenerator.js`.
 
 ```
 Browser (Function Generator.html)
    |  JSON over WebSocket  ws://<pi>:8081/ws
-fg_server (Go)         validates the JSON, keeps no hardware state of its own
-   |  one text line per command on stdin / stdout
-rpi_fg (C)             AD9833 driver, bit-banged SPI on GPIO 13 / 6 / 4
+rpi_fg_web (C, libwebsockets)  drives the AD9833 on GPIO 13 / 6 / 4
    |
 AD9833 module (J1) -> R5 -> LF412 amplitude / offset stage -> J2 output
 ```
 
-This is the same split as the oscilloscope's `stream_webServer.go` (Go relays a C program).
-The C helper is the only part that touches the GPIO, and it works without the Go side.
+`rpi_fg` is the same driver with a terminal prompt, for checking the hardware without a browser.
 
 ## Hardware
 
@@ -82,7 +79,7 @@ Server to browser, sent to every client after each change and once on connect:
 {"type":"fg.error","channel":0,"message":"frequency out of range (0.1 .. 12500000 Hz)"}
 ```
 
-Helper line protocol (`rpi_fg`): `RUN`, `STOP`, `WAVE <name>`, `FREQ <hz>`, `PERIOD <s>`, `PHASE <deg>`, `GET`, `QUIT`; replies `STATE enabled=<0|1> wave=<name> freq=<hz> actual=<hz> phase=<deg>` or `ERR <message>`. The Go side only forwards validated numbers and whitelisted wave names.
+`rpi_fg_web` accepts only channel 0 and the wave names `sine`, `triangle`, `square` and `dc`. The terminal helper `rpi_fg` takes `RUN`, `STOP`, `WAVE <name>`, `FREQ <hz>`, `PERIOD <s>`, `PHASE <deg>`, `GET` and `QUIT`.
 
 ## Build and run on the Pi
 
@@ -101,23 +98,13 @@ Try the hardware without a browser:
 
 Then type, for example: `FREQ 1000`, `WAVE sine`, `RUN`, `STOP`, `QUIT`.
 
-Build and start the WebSocket server from `WebServer/FunctionGenerator`, so it can find `./rpi_fg` (needs Go 1.22 or newer on the Pi):
+`make` also builds `rpi_fg_web`, the WebSocket server. It needs `libwebsockets-dev`, which the oscilloscope server already uses. No Go install.
 
 ```bash
-cd ~/LABSoft-v2/WebServer/FunctionGenerator
-(cd fg_server && go build -o fg_server .)
-./fg_server/fg_server
+./rpi_fg_web
 ```
 
-Without Go on the Pi, cross-compile on the PC (PowerShell). The binary lands in `fg_server/`:
-
-```powershell
-cd WebServer\FunctionGenerator\fg_server
-$env:GOOS="linux"; $env:GOARCH="arm"; $env:GOARM="7"; go build -o fg_server .
-Remove-Item Env:GOOS,Env:GOARCH,Env:GOARM
-```
-
-`fg_server` runs `./rpi_fg` from the current folder. Options: `-addr :8081`, `-helper <path>`, `-f <startup Hz>`; anything after `--` goes to the helper (`-m <mclk Hz>`, `-b <spi baud>`).
+Options: `-P <port>` (default 8081), `-f <startup Hz>`, `-m <mclk Hz>`, `-b <spi baud>`. Ctrl+C puts the AD9833 in RESET and exits.
 
 Open the page with `?pi=<pi-address>`, for example
 `http://localhost:8000/WebClient/FunctionGenerator/Function%20Generator.html?pi=192.168.43.98`.
@@ -128,7 +115,7 @@ Open the page with `?pi=<pi-address>`, for example
 
 ```powershell
 gcc -std=gnu99 -DFG_SIM -o rpi_fg_sim.exe rpi_fg.c ad9833.c -lm
-cd fg_server; go run . -helper ..\rpi_fg_sim.exe
+gcc -std=gnu99 -DFG_SIM -DFG_PARSE_TEST -o fg_parse_test.exe rpi_fg_web.c ad9833.c -lm
 ```
 
 Word check: 1 kHz gives tuning word 10737, so `0x69F1` (FREQ0 + LSW) then `0x4000` (FREQ0 + MSW).

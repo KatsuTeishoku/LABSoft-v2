@@ -10,7 +10,7 @@ flowchart LR
   B -->|WebSocket :8080/ws| C[WebClient<br/>Go/WASM + JS + WebGL]
   C --> D[Oscilloscope]
   C --> E[Function Generator]
-  E -->|WebSocket :8081/ws| F[Pi: fg_server + rpi_fg<br/>AD9833 over GPIO]
+  E -->|WebSocket :8081/ws| F[Pi: rpi_fg_web<br/>AD9833 over GPIO]
 ```
 
 ## Repository layout
@@ -26,7 +26,7 @@ LABSoft-v2/
     Shared/              Home page, theme, scaling and the WASM loader, used by both instruments
   WebServer/
     Oscilloscope/        Raspberry Pi Zero 2W backend (ADC capture, WebSocket, front-end control)
-    FunctionGenerator/   Go WebSocket gateway and C AD9833 driver, see its readme.md
+    FunctionGenerator/   C WebSocket server and AD9833 driver, see its readme.md
 ```
 
 ## Quick start
@@ -114,7 +114,7 @@ make
 make run
 ```
 
-The function generator half needs Go 1.22 or newer. Building only one server is `make -C Oscilloscope` or `make -C FunctionGenerator` from that same directory.
+Both servers are C and use libwebsockets. Building only one is `make -C Oscilloscope` or `make -C FunctionGenerator` from that same directory. Go is used only to build the oscilloscope WebAssembly client, not either server.
 
 ### Build
 

@@ -1,0 +1,411 @@
+// rpi_fg_web: function generator WebSocket server for the Raspberry Pi.
+//
+// Same shape as the oscilloscope server (rpi_adc_stream_web): one C program, libwebsockets,
+// no Go. It drives the AD9833 itself and speaks the JSON the Function Generator page sends.
+//
+//   ws://<pi>:8081/ws
+//
+//   {"cmd":"fg.getState","channel":0}
+//   {"cmd":"fg.run","channel":0}
+//   {"cmd":"fg.stop","channel":0}
+//   {"cmd":"fg.setFrequency","channel":0,"frequency":1000}
+//   {"cmd":"fg.setPeriod","channel":0,"period":0.001}
+//   {"cmd":"fg.setWaveType","channel":0,"waveType":"sine"}
+//   {"cmd":"fg.setPhase","channel":0,"phase":90}
+//
+// Build with -DFG_PARSE_TEST (and -DFG_SIM) to check the JSON handling on a PC.
+
+#include "ad9833.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FG_CHANNELS 1
+#define FG_RX_MAX   2048
+#define FG_MSG_MAX  512
+
+static const char *skip_ws(const char *s)
+{
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+        s++;
+    return s;
+}
+
+/* Points *val at the first character after "key":  Returns 0 when the key exists. */
+static int json_find_key(const char *json, const char *key, const char **val)
+{
+    char pat[64];
+    const char *p = json;
+    size_t n;
+
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    n = strlen(pat);
+    while ((p = strstr(p, pat)) != NULL) {
+        const char *after = skip_ws(p + n);
+        if (*after == ':') {
+            *val = skip_ws(after + 1);
+            return 0;
+        }
+        p += n;
+    }
+    return -1;
+}
+
+static int json_string(const char *json, const char *key, char *out, size_t outlen)
+{
+    const char *val;
+    size_t i = 0;
+
+    if (json_find_key(json, key, &val) != 0 || *val != '"')
+        return -1;
+    val++;
+    while (*val && *val != '"') {
+        if (*val == '\\' || i + 1 >= outlen)
+            return -1;
+        out[i++] = *val++;
+    }
+    if (*val != '"')
+        return -1;
+    out[i] = '\0';
+    return 0;
+}
+
+static int json_number(const char *json, const char *key, double *out)
+{
+    const char *val;
+    char *end;
+
+    if (json_find_key(json, key, &val) != 0 || *val == '"')
+        return -1;
+    *out = strtod(val, &end);
+    return (end == val || !isfinite(*out)) ? -1 : 0;
+}
+
+static void format_state(const ad9833_t *d, char *out, size_t outlen)
+{
+    double period = d->freq_hz > 0 ? 1.0 / d->freq_hz : 0;
+    snprintf(out, outlen,
+             "{\"type\":\"fg.state\",\"channel\":0,\"enabled\":%s,\"waveType\":\"%s\","
+             "\"frequency\":%.6f,\"actualFrequency\":%.6f,\"period\":%.9g,\"phase\":%.3f}",
+             d->enabled ? "true" : "false", ad9833_wave_name(d->wave),
+             d->freq_hz, d->freq_actual, period, d->phase_deg);
+}
+
+/* Applies one browser command. Returns 0 and leaves the chip updated, or -1 and fills err. */
+static int apply_command(ad9833_t *d, const char *json, char *err, size_t errlen)
+{
+    char cmd[64];
+    char wave[32];
+    double v;
+    int channel = 0;
+
+    if (json_string(json, "cmd", cmd, sizeof cmd) != 0) {
+        snprintf(err, errlen, "bad JSON");
+        return -1;
+    }
+    if (json_number(json, "channel", &v) == 0)
+        channel = (int)v;
+    if (channel < 0 || channel >= FG_CHANNELS) {
+        snprintf(err, errlen, "channel %d does not exist (this board has %d)", channel, FG_CHANNELS);
+        return -1;
+    }
+
+    if (!strcmp(cmd, "fg.getState"))
+        return 0;
+
+    if (!strcmp(cmd, "fg.run") || !strcmp(cmd, "fg.stop")) {
+        ad9833_set_enabled(d, !strcmp(cmd, "fg.run"));
+        ad9833_update(d);
+        return 0;
+    }
+
+    if (!strcmp(cmd, "fg.setWaveType")) {
+        ad9833_wave_t w;
+        if (json_string(json, "waveType", wave, sizeof wave) != 0 || ad9833_wave_from_name(wave, &w) != 0) {
+            snprintf(err, errlen, "unknown waveType");
+            return -1;
+        }
+        ad9833_set_wave(d, w);
+        ad9833_update(d);
+        return 0;
+    }
+
+    if (!strcmp(cmd, "fg.setFrequency") || !strcmp(cmd, "fg.setPeriod")) {
+        int is_period = !strcmp(cmd, "fg.setPeriod");
+        const char *key = is_period ? "period" : "frequency";
+        if (json_number(json, key, &v) != 0 || (is_period && v <= 0)) {
+            snprintf(err, errlen, "fg.%s needs a numeric %s", is_period ? "setPeriod" : "setFrequency", key);
+            return -1;
+        }
+        if (ad9833_set_frequency(d, is_period ? 1.0 / v : v) != 0) {
+            snprintf(err, errlen, "frequency out of range (%.1f .. %.0f Hz)",
+                     AD9833_MIN_FREQ_HZ, ad9833_max_freq(d));
+            return -1;
+        }
+        ad9833_update(d);
+        return 0;
+    }
+
+    if (!strcmp(cmd, "fg.setPhase")) {
+        if (json_number(json, "phase", &v) != 0 || ad9833_set_phase(d, v) != 0) {
+            snprintf(err, errlen, "fg.setPhase needs a numeric phase");
+            return -1;
+        }
+        ad9833_update(d);
+        return 0;
+    }
+
+    snprintf(err, errlen, "unknown cmd");
+    return -1;
+}
+
+#ifdef FG_PARSE_TEST
+
+int main(void)
+{
+    ad9833_t dev;
+    char err[192];
+    int failed = 0;
+
+    if (ad9833_open(&dev, AD9833_DEFAULT_MCLK_HZ, AD9833_DEFAULT_BAUD_HZ) != 0)
+        return 1;
+    ad9833_set_frequency(&dev, 1000);
+    ad9833_update(&dev);
+
+    if (apply_command(&dev, "{\"cmd\":\"fg.setFrequency\",\"channel\":0,\"frequency\":12500000}", err, sizeof err) != 0)
+        failed = 1;
+    if (fabs(dev.freq_hz - 12500000.0) > 0.1)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.setWaveType\",\"channel\":0,\"waveType\":\"triangle\"}", err, sizeof err) != 0)
+        failed = 1;
+    if (dev.wave != AD9833_TRIANGLE)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.run\",\"channel\":0}", err, sizeof err) != 0 || !dev.enabled)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.setFrequency\",\"channel\":0,\"frequency\":99999999}", err, sizeof err) == 0)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.setWaveType\",\"channel\":0,\"waveType\":\"sine\\nRUN\"}", err, sizeof err) == 0)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.setFrequency\",\"channel\":1,\"frequency\":100}", err, sizeof err) == 0)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.bogus\",\"channel\":0}", err, sizeof err) == 0)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.setPhase\",\"channel\":0,\"phase\":90}", err, sizeof err) != 0)
+        failed = 1;
+    if (apply_command(&dev, "{\"cmd\":\"fg.stop\",\"channel\":0}", err, sizeof err) != 0 || dev.enabled)
+        failed = 1;
+    {
+        char state[FG_MSG_MAX];
+        format_state(&dev, state, sizeof state);
+        if (!strstr(state, "\"enabled\":false") || !strstr(state, "\"waveType\":\"triangle\""))
+            failed = 1;
+    }
+
+    ad9833_close(&dev);
+    if (failed) {
+        fprintf(stderr, "parse test failed: %s\n", err);
+        return 1;
+    }
+    printf("ok\n");
+    return 0;
+}
+
+#else /* the WebSocket server */
+
+#include <libwebsockets.h>
+#include <signal.h>
+
+typedef struct {
+    char rx[FG_RX_MAX];
+    size_t rx_len;
+    int saw_gen;
+    int force_state;
+    char error[192];
+    int has_error;
+} fg_session;
+
+static struct lws_context *ws_ctx;
+static ad9833_t dev;
+static char state_json[FG_MSG_MAX];
+static int state_gen = 1;
+static volatile sig_atomic_t stop_requested;
+
+static const struct lws_protocols ws_protocols[];
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    stop_requested = 1;
+}
+
+static void publish_state(void)
+{
+    format_state(&dev, state_json, sizeof state_json);
+    state_gen++;
+    lws_callback_on_writable_all_protocol(ws_ctx, &ws_protocols[0]);
+}
+
+static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
+                       void *user, void *in, size_t len)
+{
+    fg_session *ps = (fg_session *)user;
+
+    switch (reason) {
+    case LWS_CALLBACK_ESTABLISHED:
+        if (ps) {
+            memset(ps, 0, sizeof *ps);
+            ps->saw_gen = 0;
+            ps->force_state = 1;
+        }
+        fprintf(stderr, "client connected\n");
+        lws_callback_on_writable(wsi);
+        break;
+
+    case LWS_CALLBACK_CLOSED:
+        fprintf(stderr, "client disconnected\n");
+        break;
+
+    case LWS_CALLBACK_RECEIVE:
+        if (!ps || lws_frame_is_binary(wsi))
+            break;
+        if (ps->rx_len + len >= sizeof ps->rx) {
+            ps->rx_len = 0;
+            snprintf(ps->error, sizeof ps->error, "bad JSON");
+            ps->has_error = 1;
+            lws_callback_on_writable(wsi);
+            break;
+        }
+        memcpy(ps->rx + ps->rx_len, in, len);
+        ps->rx_len += len;
+        if (lws_remaining_packet_payload(wsi) != 0)
+            break;
+        ps->rx[ps->rx_len] = '\0';
+        ps->rx_len = 0;
+        if (apply_command(&dev, ps->rx, ps->error, sizeof ps->error) != 0) {
+            ps->has_error = 1;
+            fprintf(stderr, "rejected: %s\n", ps->error);
+            lws_callback_on_writable(wsi);
+        } else {
+            publish_state();
+            fprintf(stderr, "%s\n", state_json);
+        }
+        break;
+
+    case LWS_CALLBACK_SERVER_WRITEABLE:
+        if (!ps)
+            break;
+        {
+            unsigned char buf[LWS_PRE + FG_MSG_MAX];
+            const char *msg;
+            size_t n;
+
+            if (ps->has_error) {
+                char err_json[FG_MSG_MAX];
+                snprintf(err_json, sizeof err_json,
+                         "{\"type\":\"fg.error\",\"channel\":0,\"message\":\"%s\"}", ps->error);
+                ps->has_error = 0;
+                msg = err_json;
+                n = strlen(msg);
+                if (n >= FG_MSG_MAX)
+                    n = FG_MSG_MAX - 1;
+                memcpy(&buf[LWS_PRE], msg, n);
+                if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_TEXT) < 0)
+                    return -1;
+                break;
+            }
+            if (ps->force_state || ps->saw_gen != state_gen) {
+                n = strlen(state_json);
+                memcpy(&buf[LWS_PRE], state_json, n);
+                if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_TEXT) < 0)
+                    return -1;
+                ps->saw_gen = state_gen;
+                ps->force_state = 0;
+            }
+        }
+        break;
+
+    default:
+        break;
+    }
+    return 0;
+}
+
+static const struct lws_protocols ws_protocols[] = {
+    { "fg", ws_callback, sizeof(fg_session), FG_RX_MAX },
+    { NULL, NULL, 0, 0 }
+};
+
+static void usage(const char *prog)
+{
+    fprintf(stderr,
+            "Usage: %s [-P <port>] [-f <hz>] [-m <mclk hz>] [-b <spi baud hz>]\n"
+            "  -P  WebSocket port (default 8081)\n"
+            "  -f  startup frequency (default 1000)\n"
+            "  -m  AD9833 clock (default 25000000)\n"
+            "  -b  bit-bang SPI clock (default 50000)\n", prog);
+}
+
+int main(int argc, char **argv)
+{
+    double mclk = AD9833_DEFAULT_MCLK_HZ;
+    int baud = AD9833_DEFAULT_BAUD_HZ;
+    double start_freq = 1000.0;
+    int port = 8081;
+    struct lws_context_creation_info info;
+
+    for (int i = 1; i < argc; i++) {
+        char *end = NULL;
+        double v;
+        if (!strcmp(argv[i], "-P") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-f") && i + 1 < argc) { v = strtod(argv[++i], &end); if (end != argv[i]) start_freq = v; }
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc) { v = strtod(argv[++i], &end); if (end != argv[i]) mclk = v; }
+        else if (!strcmp(argv[i], "-b") && i + 1 < argc) { v = strtod(argv[++i], &end); if (end != argv[i]) baud = (int)v; }
+        else { usage(argv[0]); return 2; }
+    }
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+
+    if (ad9833_open(&dev, mclk, baud) != 0) {
+        fprintf(stderr, "rpi_fg_web: cannot access GPIO (is the user in the gpio group?)\n");
+        return 1;
+    }
+    if (ad9833_set_frequency(&dev, start_freq) != 0) {
+        fprintf(stderr, "rpi_fg_web: startup frequency out of range\n");
+        ad9833_close(&dev);
+        return 2;
+    }
+    ad9833_update(&dev);
+    format_state(&dev, state_json, sizeof state_json);
+
+    memset(&info, 0, sizeof info);
+    info.port = port;
+    info.protocols = ws_protocols;
+    info.pt_serv_buf_size = LWS_PRE + FG_RX_MAX;
+    info.gid = -1;
+    info.uid = -1;
+
+    ws_ctx = lws_create_context(&info);
+    if (!ws_ctx) {
+        fprintf(stderr, "rpi_fg_web: libwebsockets failed to listen on port %d\n", port);
+        ad9833_close(&dev);
+        return 1;
+    }
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    fprintf(stderr, "function generator WebSocket server on :%d/ws\n", port);
+
+    while (!stop_requested)
+        lws_service(ws_ctx, 200);
+
+    fprintf(stderr, "stopping\n");
+    lws_context_destroy(ws_ctx);
+    ad9833_close(&dev); /* leaves the AD9833 in RESET */
+    return 0;
+}
+
+#endif

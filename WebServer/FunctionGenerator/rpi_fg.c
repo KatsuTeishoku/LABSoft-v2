@@ -1,9 +1,8 @@
 // rpi_fg: AD9833 function generator hardware helper for LABSoft v2.
 //
 // Reads one command per line on stdin, answers with one line on stdout.
-// The Go WebSocket gateway (fg_server) starts this program and relays the browser's
-// JSON commands to it, the same way stream_webServer.go relays rpi_adc_stream.
-// It can also be used by hand from a terminal.
+// The WebSocket server is rpi_fg_web. This program is the same driver with a
+// terminal prompt, so the hardware can be tried without a browser.
 //
 // Commands (case-insensitive):
 //   RUN                     start the waveform
