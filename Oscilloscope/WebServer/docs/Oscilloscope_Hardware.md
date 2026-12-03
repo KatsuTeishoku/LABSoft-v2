@@ -118,7 +118,7 @@ rules in the main README). The remaining LABSoft v1 limits still apply: 100 uV t
 
 ## First test on the board (nothing connected to the inputs)
 
-1. `cd ~/LABSoft-v2 && git pull --ff-only && cd WebServer && make`, then start the server as usual. Check the
+1. `cd ~/LABSoft-v2 && git pull --ff-only && cd Oscilloscope/WebServer && make`, then start the server as usual. Check the
    `Front end:` line.
 2. With a multimeter on `DC_AC_SEL_1` (J4 pin 8): close to 0 V in DC (coil energised), floating high in AC.
 3. Toggle AC Coupling per channel and listen for the relay click.
