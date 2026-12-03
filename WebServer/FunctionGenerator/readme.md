@@ -3,12 +3,16 @@
 C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `FunctionGenerator.js`.
 
 ```
-Browser (Function Generator.html)
-   |  JSON over WebSocket  ws://<pi>:8081/ws
-rpi_fg_web (C, libwebsockets)  drives the AD9833 on GPIO 13 / 6 / 4
-   |
-AD9833 module (J1) -> R5 -> LF412 amplitude / offset stage -> J2 output
+Browser (Function Generator.html)  subprotocol "fg"
+Browser (Oscilloscope.html)        subprotocol "adc-stream"
+   |  WebSocket  ws://<pi>:8080/ws
+rpi_adc_stream_web (C, libwebsockets)
+   |                          \
+ADS7883 oscilloscope           AD9833 on GPIO 13 / 6 / 4
+                               -> R5 -> LF412 amplitude / offset stage -> J2 output
 ```
+
+`rpi_fg_web` is the same function-generator protocol on its own port, for trying the generator without the oscilloscope. `make run` does not start it.
 
 `rpi_fg` is the same driver with a terminal prompt, for checking the hardware without a browser.
 
@@ -98,13 +102,9 @@ Try the hardware without a browser:
 
 Then type, for example: `FREQ 1000`, `WAVE sine`, `RUN`, `STOP`, `QUIT`.
 
-`make` also builds `rpi_fg_web`, the WebSocket server. It needs `libwebsockets-dev`, which the oscilloscope server already uses. No Go install.
+The normal server is `rpi_adc_stream_web` in `WebServer/Oscilloscope`, started with `make run` from `WebServer`. It listens on port 8080 and includes this function generator.
 
-```bash
-./rpi_fg_web
-```
-
-Options: `-P <port>` (default 8081), `-f <startup Hz>`, `-m <mclk Hz>`, `-b <spi baud>`. Ctrl+C puts the AD9833 in RESET and exits.
+`make` here also builds `rpi_fg_web`, which serves only the function generator. It needs `libwebsockets-dev`. Options: `-P <port>` (default 8081), `-f <startup Hz>`, `-m <mclk Hz>`, `-b <spi baud>`. Do not run it at the same time as `rpi_adc_stream_web` if you point it at port 8080.
 
 Open the page with `?pi=<pi-address>`, for example
 `http://localhost:8000/WebClient/FunctionGenerator/Function%20Generator.html?pi=192.168.43.98`.

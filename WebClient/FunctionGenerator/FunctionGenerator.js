@@ -8,7 +8,7 @@
   const PREVIEW_Y_MIN = -2.5;
   const PREVIEW_Y_MAX = 2.5;
   const CHANNEL = typeof window.LABSOFT_FG_CHANNEL === "number" ? window.LABSOFT_FG_CHANNEL : 0;
-  const WS_URL = window.LABSOFT_FG_WS_URL || "ws://lab2pi0host.local:8081/ws";
+  const WS_URL = window.LABSOFT_FG_WS_URL || "ws://lab2pi0host.local:8080/ws";
 
   const runButton = document.getElementById("FG_Run_Button");
   const statusEl = document.getElementById("FG_Status");
@@ -359,7 +359,7 @@
     }
     setStatus("Connecting…");
     try {
-      ws = new WebSocket(WS_URL);
+      ws = new WebSocket(WS_URL, "fg");
     } catch (err) {
       lastError = err.message || String(err);
       scheduleReconnect();
