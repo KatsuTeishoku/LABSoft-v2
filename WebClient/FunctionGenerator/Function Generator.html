@@ -29,6 +29,8 @@
         max: 1.35,
       };
     </script>
+    <script>window.LABSOFT_DEFER_FG_CONNECT = true;</script>
+    <script src="../Shared/labsoft-pi.js?v=1"></script>
     <script src="../Shared/labsoft-viewport-scale.js?v=2"></script>
     <script src="../Shared/ui-theme.js?v=3"></script>
 </head>
@@ -131,15 +133,15 @@
         <footer id="FG_Status" class="fg_status">Connecting…</footer>
     </div>
 
+    <script src="FunctionGenerator.js?v=15"></script>
     <script>
-        // Same WebSocket port as the oscilloscope. This page asks for subprotocol "fg".
-        // Override the Pi with ?pi=<host-or-ip>.
-        (function () {
-            var pi = new URLSearchParams(window.location.search).get("pi");
-            window.LABSOFT_FG_WS_URL = "ws://" + (pi || "lab2pi0host.local") + ":8080/ws";
-        })();
         window.LABSOFT_FG_CHANNEL = 0;
+        LABSOFT_whenPiReady("fg").then(function (host) {
+            window.LABSOFT_FG_WS_URL = "ws://" + host + ":8080/ws";
+            if (typeof window.LABSOFT_fgConnect === "function") {
+                window.LABSOFT_fgConnect();
+            }
+        });
     </script>
-    <script src="FunctionGenerator.js?v=14"></script>
 </body>
 </html>

@@ -369,18 +369,19 @@
 
             <div id="Acquisition_Info" class="trigger_buffer_info acquisition_info_panel"></div>
 
+            <script src="../Shared/labsoft-pi.js?v=1"></script>
+            <script src="../Shared/wasm_exec.js"></script>
             <script>
-                // Default Pi address. Override with ?pi=<host-or-ip> in the page URL,
-                // e.g. Oscilloscope.html?pi=192.168.43.98
-                (function () {
-                    var pi = new URLSearchParams(window.location.search).get("pi");
-                    window.LABSOFT_WS_URL = "ws://" + (pi || "lab2pi0host.local") + ":8080/ws";
-                })();
                 window.LABSOFT_VREF = 5.0;
                 window.LABSOFT_WASM_URL = "stream_webClient.wasm?v=7";
+                // Finds the Pi Zero 2W WebServer, then starts the WASM client.
+                LABSOFT_whenPiReady("adc-stream").then(function (host) {
+                    window.LABSOFT_WS_URL = "ws://" + host + ":8080/ws";
+                    var loader = document.createElement("script");
+                    loader.src = "../Shared/wasm-loader.js";
+                    document.body.appendChild(loader);
+                });
             </script>
-            <script src="../Shared/wasm_exec.js"></script>
-            <script src="../Shared/wasm-loader.js"></script>
             <script src="https://cdn.jsdelivr.net/gh/danchitnis/webgl-plot@master/dist/webglplot.umd.min.js"></script>
             <script src="Oscilloscope.js?v=79"></script>
 
