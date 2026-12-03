@@ -78,6 +78,7 @@
 #include <time.h>
 #include <libwebsockets.h>
 #include "rpi_dma_utils.h"
+#include "fg_ws.h"
 
 #define VERSION "0.67"
 
@@ -2257,13 +2258,14 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
     return 0;
 }
 
-static const struct lws_protocols ws_protocols[] = {
+static struct lws_protocols ws_protocols[] = {
     {
         "adc-stream",
         ws_callback,
         sizeof(WS_CLIENT_STATE),
         WS_MAX_PAYLOAD
     },
+    { NULL, NULL, 0, 0 },
     { NULL, NULL, 0, 0 }
 };
 
@@ -2280,6 +2282,7 @@ int ws_start(int port)
     struct lws_context_creation_info info;
 
     memset(&info, 0, sizeof(info));
+    fg_ws_prepare(&ws_protocols[1]);
     info.port = port;
     info.protocols = ws_protocols;
     info.pt_serv_buf_size = LWS_PRE + WS_MAX_PAYLOAD;
@@ -2811,12 +2814,16 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Error: -N sample_count required for websocket streaming\n");
             terminate(0);
         }
+        if (fg_hw_open(25000000.0, 50000, 1000.0) != 0)
+            printf("Function generator: GPIO unavailable, oscilloscope only\n");
+        else
+            printf("Function generator on the same port (subprotocol fg)\n");
         if (!ws_start(websocket_port))
         {
             fprintf(stderr, "Error: failed to start websocket server\n");
             terminate(0);
         }
-        printf("WebSocket server on port %d (subprotocol adc-stream)\n", websocket_port);
+        printf("WebSocket server on port %d (subprotocols adc-stream, fg)\n", websocket_port);
         if (hw_dma)
             printf("Capture mode: hardware-DMA (-H demo) | ring=%u | trailer=ADCT | status=ACK\n",
                    WS_RING_SLOTS);
@@ -3157,6 +3164,7 @@ void terminate(int sig)
 
     dg_close_log();
     ws_stop();
+    fg_hw_close();
     fe_release();
 
     adc_pwm_hybrid_pace_stop();

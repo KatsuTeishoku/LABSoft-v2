@@ -10,7 +10,7 @@ flowchart LR
   B -->|WebSocket :8080/ws| C[WebClient<br/>Go/WASM + JS + WebGL]
   C --> D[Oscilloscope]
   C --> E[Function Generator]
-  E -->|WebSocket :8081/ws| F[Pi: rpi_fg_web<br/>AD9833 over GPIO]
+  E -->|WebSocket :8080/ws subprotocol fg| F[Pi: rpi_adc_stream_web<br/>AD9833 over GPIO]
 ```
 
 ## Repository layout
@@ -67,7 +67,7 @@ By default the client connects to `ws://lab2pi0host.local:8080/ws`. To use a dif
 <script>window.LABSOFT_WS_URL = "ws://<pi-address>:8080/ws";</script>
 ```
 
-(`LABSOFT_FG_WS_URL` does the same for the function generator page, which connects to port 8081 and also accepts `?pi=<host-or-ip>`. Its server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
+(`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
 
 ### Rebuild the WebAssembly client
 
@@ -106,7 +106,7 @@ The server also drives the oscilloscope front end: the AC/DC relay and the DG409
 
 ### Both servers
 
-`WebServer/Makefile` builds the oscilloscope server and the function generator server together, then starts both. The oscilloscope listens on port 8080 and the function generator on port 8081. Ctrl+C stops both.
+`WebServer/Makefile` builds the server and starts it. One process on port 8080 serves both instruments: the oscilloscope uses subprotocol `adc-stream` and the function generator uses subprotocol `fg`. Ctrl+C stops it.
 
 ```bash
 cd ~/LABSoft-v2/WebServer
