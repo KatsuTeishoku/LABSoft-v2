@@ -97,12 +97,18 @@ make
 Try the hardware without a browser:
 
 ```bash
-./rpi_fg
+sudo ./rpi_fg
 ```
 
 Then type, for example: `FREQ 1000`, `WAVE sine`, `RUN`, `STOP`, `QUIT`.
 
-The normal server is `rpi_adc_stream_web` in `WebServer/Oscilloscope`, started with `make run` from `WebServer`. It listens on port 8080 and includes this function generator.
+The normal server is `rpi_adc_stream_web` in `WebServer/Oscilloscope`. It listens on port 8080 and includes this function generator. Start it with sudo:
+
+```bash
+cd ~/LABSoft-v2/WebServer
+make
+sudo ./Oscilloscope/rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
+```
 
 `make` here also builds `rpi_fg_web`, which serves only the function generator. It needs `libwebsockets-dev`. Options: `-P <port>` (default 8081), `-f <startup Hz>`, `-m <mclk Hz>`, `-b <spi baud>`. Do not run it at the same time as `rpi_adc_stream_web` if you point it at port 8080.
 
@@ -125,7 +131,7 @@ Both servers can be built and started from the parent directory instead of the s
 ```bash
 cd ~/LABSoft-v2/WebServer
 make
-make run
+sudo ./Oscilloscope/rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
 ```
 
 ## Bench check with an Analog Discovery 2
