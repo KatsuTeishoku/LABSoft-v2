@@ -353,13 +353,17 @@
     }
   }
 
+  function currentWsUrl() {
+    return window.LABSOFT_FG_WS_URL || WS_URL;
+  }
+
   function connectWebSocket() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
     setStatus("Connecting…");
     try {
-      ws = new WebSocket(WS_URL, "fg");
+      ws = new WebSocket(currentWsUrl(), "fg");
     } catch (err) {
       lastError = err.message || String(err);
       scheduleReconnect();
@@ -740,5 +744,8 @@
   updateWaveButtons();
   updateOutputLabel();
   drawPreview();
-  connectWebSocket();
+  window.LABSOFT_fgConnect = connectWebSocket;
+  if (!window.LABSOFT_DEFER_FG_CONNECT) {
+    connectWebSocket();
+  }
 })();
