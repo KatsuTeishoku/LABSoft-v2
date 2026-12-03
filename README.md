@@ -33,7 +33,7 @@ LABSoft-v2/
 
 1. **On the Pi:** clone this repository, build, and start the server with WebSocket streaming enabled (see [Development workflow](#development-workflow) and [WebServer](#webserver)).
 2. **On your PC:** serve the repository root and open the page (see [WebClient](#webclient)).
-3. The client connects to `ws://lab2pi0host.local:8080/ws` by default.
+3. The client connects to the Raspberry Pi Zero 2W WebServer on port 8080. It tries `lab2pi4.local` first, then the last Pi that answered. `?pi=<host-or-ip>` still overrides that.
 
 ## WebClient
 

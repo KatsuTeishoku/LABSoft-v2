@@ -193,7 +193,11 @@ void ad9833_update(ad9833_t *d)
         fw = 0x0FFFFFFF;
     d->freq_actual = fw * d->mclk_hz / TWO_POW_28;
 
-    uint16_t pw = (uint16_t)((uint32_t)floor(d->phase_deg / 360.0 * 4096.0 + 0.5) & 0x0FFF);
+    /* LABSoft v1 AD9833::phase: (fmod(degrees, 360) * 4096) / (2 * pi), then the low 12 bits. */
+    double wrapped = fmod(d->phase_deg, 360.0);
+    double scaled = (wrapped * 4096.0) / (2.0 * 3.141592653);
+    uint16_t pw = (uint16_t)scaled;
+    pw &= 0x0FFF;
 
     int first = !d->initialized;
     uint16_t ctrl = control_word(d, 0);
