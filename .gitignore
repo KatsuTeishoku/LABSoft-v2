@@ -10,8 +10,8 @@ WebServer/Oscilloscope/rpi_adc_stream
 WebServer/Oscilloscope/rpi_adc_stream_web
 WebServer/Oscilloscope/rpi_websocket_server
 WebServer/FunctionGenerator/rpi_fg
+WebServer/FunctionGenerator/rpi_fg_web
 WebServer/FunctionGenerator/rpi_fg_sim
-WebServer/FunctionGenerator/fg_server/fg_server
 
 # Editor / OS
 .vscode/
