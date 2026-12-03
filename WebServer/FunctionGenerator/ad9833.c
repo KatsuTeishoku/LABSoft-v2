@@ -221,15 +221,16 @@ void ad9833_update(ad9833_t *d)
     pw &= 0x0FFF;
 
     /*
-     * v1's listing writes the low 14 bits with HLB clear. On this board that
-     * stored 0x29F1 (the 1 kHz low half) in the high half, which is about 16.4 MHz
-     * and aliases on a 100 kHz Discovery sample rate. The low half is written
-     * here with HLB set, and the high half with HLB clear. RESET stays on until
-     * both halves and the phase word are in, then the run/stop bit is applied.
+     * v1 AD9833::frequency with B28 left off:
+     *   HLB = 0, then the low 14 bits
+     *   HLB = 1, then the high 14 bits
+     * RESET stays on until both halves and the phase word are stored, then the
+     * run/stop bit is applied. Writing the low half with HLB set put 0x29F1 in
+     * the high half and the Discovery measured about 18.5 MHz.
      */
-    spi_write16(control_word(d, 1, 1));
-    spi_write16(REG_FREQ0 | (fw & 0x3FFF));
     spi_write16(control_word(d, 1, 0));
+    spi_write16(REG_FREQ0 | (fw & 0x3FFF));
+    spi_write16(control_word(d, 1, 1));
     spi_write16(REG_FREQ0 | ((fw >> 14) & 0x3FFF));
     spi_write16(REG_PHASE0 | pw);
     spi_write16(control_word(d, 0, 0));
