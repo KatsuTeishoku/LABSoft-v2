@@ -18,7 +18,8 @@
 #endif
 
 // Control register bits (datasheet table 6)
-#define CTRL_B28     0x2000   // two consecutive writes make one 28-bit frequency word
+#define CTRL_B28     0x2000   // v1 leaves this at 0 and uses HLB instead
+#define CTRL_HLB     0x1000   // 0: next write is the low 14 frequency bits
 #define CTRL_RESET   0x0100
 #define CTRL_OPBITEN 0x0020
 #define CTRL_DIV2    0x0008
@@ -86,9 +87,9 @@ static void spi_write16(uint16_t w)
 #endif
 }
 
-static uint16_t control_word(const ad9833_t *d, int force_reset)
+static uint16_t control_word(const ad9833_t *d, int force_reset, int hlb)
 {
-    uint16_t c = CTRL_B28;
+    uint16_t c = hlb ? CTRL_HLB : 0;
     switch (d->wave) {
     case AD9833_TRIANGLE: c |= CTRL_MODE; break;
     case AD9833_SQUARE:   c |= CTRL_OPBITEN | CTRL_DIV2; break;   // MSB out at full frequency
@@ -143,7 +144,7 @@ void ad9833_close(ad9833_t *d)
 {
     if (d->initialized) {
         d->enabled = 0;
-        spi_write16(control_word(d, 1));
+        spi_write16(control_word(d, 1, 0));
     }
 #ifndef FG_SIM
     if (gpio_reg) {
@@ -187,8 +188,8 @@ void ad9833_set_enabled(ad9833_t *d, int enabled)
 
 void ad9833_update(ad9833_t *d)
 {
-    double word_f = floor(d->freq_hz * TWO_POW_28 / d->mclk_hz + 0.5);
-    uint32_t fw = (uint32_t)word_f;
+    /* v1 truncates (frequency * 2^28) / MCLK. */
+    uint32_t fw = (uint32_t)(d->freq_hz * TWO_POW_28 / d->mclk_hz);
     if (fw > 0x0FFFFFFF)
         fw = 0x0FFFFFFF;
     d->freq_actual = fw * d->mclk_hz / TWO_POW_28;
@@ -199,17 +200,13 @@ void ad9833_update(ad9833_t *d)
     uint16_t pw = (uint16_t)scaled;
     pw &= 0x0FFF;
 
-    int first = !d->initialized;
-    uint16_t ctrl = control_word(d, 0);
-
-    spi_write16(first ? (ctrl | CTRL_RESET) : ctrl);       // B28 on, keeps the output state
-    spi_write16(REG_FREQ0  | (fw & 0x3FFF));               // LSW
-    spi_write16(REG_FREQ0  | ((fw >> 14) & 0x3FFF));       // MSW
+    /* v1 keeps B28 off. HLB = 0 selects the low 14 bits, then HLB = 1 selects the high 14. */
+    spi_write16(control_word(d, 0, 0));
+    spi_write16(REG_FREQ0 | (fw & 0x3FFF));
+    spi_write16(control_word(d, 0, 1));
+    spi_write16(REG_FREQ0 | ((fw >> 14) & 0x3FFF));
     spi_write16(REG_PHASE0 | pw);
-    if (first) {
-        spi_write16(ctrl);                                 // release RESET if running
-        d->initialized = 1;
-    }
+    d->initialized = 1;
 }
 
 static const struct { const char *name; ad9833_wave_t wave; } wave_names[] = {
