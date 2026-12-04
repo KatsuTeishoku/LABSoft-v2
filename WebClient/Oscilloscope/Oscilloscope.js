@@ -1046,8 +1046,11 @@ function syncAcquisitionUiFromServerStatus() {
 
   lastStreamAppliedRate = rate;
   lastStreamAppliedCount = count;
+  ensureFrameBufferCapacity(getMaxDisplaySampleCount() + 1);
   syncTimePerDivFromRate();
+  updateTriggerSliderRange();
   updateGrid();
+  updateTriggerOverlay();
 }
 
 function readAdctSeqFromFrame(frameView, byteLength) {
@@ -1338,37 +1341,19 @@ function markConnectionLost() {
   resetWsRxThroughput();
 }
 
+// Restores the run state only. Samples and rate are not pushed here: the page
+// adopts the server's values from the first STATUS (see ingestServerStatus).
+// The WASM client reports "Connecting" before the first open, so this also runs
+// on page load.
 function resumeOscilloscopeAfterReconnect() {
   runState.resumeStreamOnConnect = false;
   runState.running = true;
-  serverStatusSynced = true;
-  markUserAcquisitionDirty();
 
-  if (isStreamStopped() && acquisitionControls.rate && runState.lastRunningRateLabel) {
-    acquisitionControls.rate.value = runState.lastRunningRateLabel;
-    applyAcquisitionSettings();
-    syncTimePerDivFromRate();
-  }
-
-  ensureFrameBufferCapacity(getMaxDisplaySampleCount() + 1);
   if (isNoneTriggerMode()) {
     resetNoneTriggerViewAnchor();
   } else {
     resetTriggerState();
   }
-  updateTriggerSliderRange();
-  updateGrid();
-  updateTriggerOverlay();
-
-  if (typeof window.LABSOFT_setAcquisition === "function") {
-    try {
-      window.LABSOFT_setAcquisition(getServerSetRateHz(), getAcquisitionSampleCount());
-    } catch (err) {
-      // WASM onopen also resumes streaming when the socket comes back.
-    }
-  }
-
-  runState.lastRunningSampleRate = getSampleRate();
   updateRunButtonUi();
   restoreTriggerStatusAfterConnect();
   updateAcquisitionInfo();
