@@ -70,7 +70,7 @@ By default the client connects to `ws://lab2pi0host.local:8080/ws`. To use a dif
 
 (`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The page sets `LABSOFT_DEFER_FG_CONNECT` so the socket opens only after `labsoft-pi.js` resolves the Pi, then calls `LABSOFT_fgConnect()`. On disconnect or tab focus, the client retries with backoff. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
 
-The oscilloscope page loads the WASM client after `labsoft-pi.js` sets `LABSOFT_WS_URL` (subprotocol `adc-stream`). The WASM module reconnects with 1s→15s backoff; [`Oscilloscope.js`](WebClient/Oscilloscope/Oscilloscope.js) calls `LABSOFT_kickWsReconnect` when the browser goes online or the tab becomes visible, and disables reconnect on unload via `LABSOFT_setWsReconnectEnabled(false)`. After a drop, acquisition and front-end settings are pushed again through the existing JS resume/sync path (same idea as the function generator’s `pushUiStateToServer`).
+The oscilloscope page loads the WASM client after `labsoft-pi.js` sets `LABSOFT_WS_URL` (subprotocol `adc-stream`). The WASM module reconnects with 1s→15s backoff; [`Oscilloscope.js`](WebClient/Oscilloscope/Oscilloscope.js) calls `LABSOFT_kickWsReconnect` when the browser goes online or the tab becomes visible, and disables reconnect on unload via `LABSOFT_setWsReconnectEnabled(false)`. On every connect and reconnect the page adopts the server’s sample rate and sample count (so `-R` and `-N` hold until you change them on the page), and sends its front-end settings (Scaling, AC/DC) to the server.
 
 ### Rebuild the WebAssembly client
 
