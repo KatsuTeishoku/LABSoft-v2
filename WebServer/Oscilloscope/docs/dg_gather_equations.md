@@ -49,48 +49,61 @@ T_s = \frac{1}{R_s}
 
 ---
 
-## 3. DG1 per-sample theory (polled / -D / -P)
+## 3. -M 1 (DG1 per sample, DG1H per buffer)
+
+Records are kept in RAM while capturing and the CSV is written when the server stops (Ctrl+C or SIGTERM), so file output does not disturb the timings. Only the most recent 900,000 samples (4.5 s at 200 kHz) are kept. `kill -9`, a closed SSH session or a power cut loses the log. All DG1H rows come first, then all DG1 rows. An empty field means "not measured". Timer resolution is 1 µs.
+
+### 3.1 DG1 columns
 
 ```latex
-t_{\mathrm{spi,theory}} = \frac{N_{\mathrm{clk}}}{f_{\mathrm{SPI}}} = 32\ \mu\mathrm{s}
+t_{\mathrm{latency},i} = t_{\mathrm{done}} - t_{\mathrm{sample},i}
+```
+
+\(t_{\mathrm{done}}\) is taken after the frame is published on the Pi. WebSocket send, network and browser time are **not** included (see -M 3).
+
+| CSV column | -H (`capture_mode=3`) | Polled / -D / -P (0, 1, 2) |
+|------------|------------------------|----------------------------|
+| `time_source` | `scheduled` | `measured` |
+| `sample_time_us` | `fill_start_us` + (idx+1)·10⁶/R, not a CPU timestamp | end of the sample's SPI transfer |
+| `spi_us`, `pack_us`, `wait_us` | empty (DMA, no CPU per sample) | measured; `wait_us` is before SPI for -P, after it otherwise |
+| `period_us` | empty | start of this sample to start of the next (empty for the last) |
+| `exec_ns` | (proc + publish) / N | spi + pack + (proc + publish) / N |
+| `latency_us` | derived from the scheduled time, uncertainty about one sample period | measured |
+
+`exec_ns` is the CPU time attributed to one sample. The batch share is an average, so it is the same for every sample of a batch.
+
+### 3.2 DG1H columns
+
+One row per DMA buffer (-H) or per polled batch.
+
+```latex
+T_{\mathrm{theory,fill}} = T_{\mathrm{theory,handoff}} = \frac{N \cdot 10^{6}}{R_s}\ \mu\mathrm{s}
+\qquad
+t_{\mathrm{spi,theory,sum}} = \frac{32 N \cdot 10^{6}}{f_{\mathrm{SPI}}}\ \mu\mathrm{s}\ \text{(bus busy time only)}
 ```
 
 ```latex
-T_{\mathrm{theory}} = \frac{10^{6}}{R_s}\ \mu\mathrm{s}
+t_{\mathrm{fill}} = t_{\mathrm{ready}} - t_{\mathrm{fill,start}}
+\qquad
+t_{\mathrm{handoff}} = t_{\mathrm{fill,start},n} - t_{\mathrm{fill,start},n-1}
+\qquad
+t_{\mathrm{pingpong}} = t_{\mathrm{ready},n} - t_{\mathrm{ready},n-1}
 ```
 
-```latex
-t_{\mathrm{pace,theory}} = \max\!\left(0,\ T_{\mathrm{theory}} - t_{\mathrm{spi,theory}}\right)
-```
+| CSV column | Meaning |
+|------------|---------|
+| `overrun_flag` | 1 = buffer dropped; it has no latency values and no DG1 rows |
+| `first_after_start` | 1 = first buffer after capture (re)started; exclude it from statistics |
+| `fill_start_us` | -H: DMA timestamp; polled: batch start |
+| `fill_us` | includes the CPU's delay in noticing the finished buffer |
+| `handoff_us`, `achieved_rate_hz`, `measured_batch_fps_x1000` | from consecutive `fill_start_us` values; the best rate check for -H. For polled modes they include publish and loop time between batches |
+| `proc_us` | -H: copy + byte swap; -D / -P: memcpy; single: 0 |
+| `publish_us` | build the ADCS frame and write it to the ring |
+| `exec_us`, `exec_ns_per_sample` | proc + publish, and that divided by N |
+| `latency_first_us`, `latency_mean_us`, `latency_last_us` | oldest, mean and newest sample age at publish |
+| `offline_unpack_us`, `offline_volt_us` | decode / voltage loops timed while writing the CSV (build has no -O). A benchmark, **not** part of the live pipeline |
 
-```latex
-t_{\mathrm{period}} = t_{\mathrm{spi}} + t_{\mathrm{pack}} + t_{\mathrm{pace}}
-```
-
-### DG1 measured columns
-
-| CSV column | Symbol | Meaning |
-|------------|--------|---------|
-| `spi_us` | \(t_{\mathrm{spi}}\) | Polled SPI transfer time |
-| `pack_us` | \(t_{\mathrm{pack}}\) | Pack raw word into buffer |
-| `pace_us` | \(t_{\mathrm{pace}}\) | PWM wait (-P) or usleep (-D) |
-| `dma_a_us` | \(t_{\mathrm{DMA,A}}\) | = `pace_us` when capture_mode = PWM hybrid |
-| `dma_b_us` | \(t_{\mathrm{DMA,B}}\) | 0 (SPI not on DMA B in DG1) |
-| `dma_c_us` | \(t_{\mathrm{DMA,C}}\) | 0 (SPI not on DMA C in DG1) |
-| `proc_us` | \(t_{\mathrm{proc}}\) | = `pack_us` for DG1 |
-| `unpack_us` | \(t_{\mathrm{unpack}}\) | Raw → ADC1/ADC2 extract |
-| `volt_us` | \(t_{\mathrm{volt}}\) | Float voltage calculation |
-
-### Capture mode values (DG1)
-
-```latex
-\text{capture\_mode} =
-\begin{cases}
-0 & \text{single-SPI (default } -W \text{)} \\
-1 & \text{software paced (} -D \text{)} \\
-2 & \text{PWM hybrid (} -P \text{)}
-\end{cases}
-```
+For polled modes `theory_fill_us` assumes the requested rate is reached; large errors there mean the CPU loop cannot pace that fast.
 
 ---
 
@@ -329,67 +342,11 @@ t_{\mathrm{fill}} = t_{\mathrm{ready}} - t_{\mathrm{fill,start}}
 
 ---
 
-## 6. DG1H hardware DMA buffer theory (-H)
+## 6. DG1H hardware DMA buffer (-H)
 
-One CSV row per ping-pong buffer completion (`rxd1` or `rxd2`).
+See section 3.2.
 
-```latex
-T_{\mathrm{theory,capture}} = \frac{N \cdot 10^{6}}{R_s}\ \mu\mathrm{s}
-```
-
-```latex
-t_{\mathrm{spi,theory,sum}} = N \cdot \frac{N_{\mathrm{clk}}}{f_{\mathrm{SPI}}} = 32N\ \mu\mathrm{s}
-```
-
-```latex
-T_{\mathrm{theory,pwm,period}} = \frac{10^{6}}{R_s}\ \mu\mathrm{s}
-```
-
-```latex
-t_{\mathrm{theory,fill}} = t_{\mathrm{spi,theory,sum}} = 32N\ \mu\mathrm{s}
-```
-
-### DG1H measured columns
-
-```latex
-t_{\mathrm{fill}} = t_{\mathrm{ready}} - usecs[n]
-\quad \text{where } usecs[n] \text{ is written by DMA USEC CB (see \texttt{fill\_start\_us})}
-```
-
-```latex
-t_{\mathrm{local,latency}} = t_{\mathrm{fill}}
-\quad \text{(\texttt{local\_latency\_us} in DG1H; no WebSocket required)}
-```
-
-```latex
-t_{\mathrm{handoff}} = usecs[n] - usecs[n-1]
-```
-
-```latex
-t_{\mathrm{pingpong}} = t_{\mathrm{ready},n} - t_{\mathrm{ready},n-1}
-```
-
-```latex
-t_{\mathrm{DMA,A,proxy}} = t_{\mathrm{handoff}}
-```
-
-```latex
-t_{\mathrm{DMA,B,proxy}} = t_{\mathrm{fill}}
-```
-
-
-```latex
-t_{\mathrm{DMA,C,proxy}} = t_{\mathrm{fill}}
-```
-
-```latex
-\varepsilon_{\mathrm{fill,\%}} =
-\left| \frac{t_{\mathrm{fill}} - t_{\mathrm{theory,fill}}}{t_{\mathrm{theory,fill}}} \right| \times 100
-```
-
-```latex
-R_{\mathrm{achieved}} = \frac{N \cdot 10^{6}}{t_{\mathrm{batch}}}\ \mathrm{Hz}
-```
+---
 
 ### Measured UI frame rate (v0.56+)
 
@@ -401,54 +358,35 @@ f_{\mathrm{frame,measured}} = \frac{10^{6}}{t_{\mathrm{batch}}}\ \mathrm{fps}
 \texttt{measured\_batch\_fps\_x1000} = \frac{10^{9}}{t_{\mathrm{batch}}}
 ```
 
-Same value as \(R_{\mathrm{achieved}} / N\). Present on **DG1**, **DG1H**, **DG2**, **DG3**, **DG4**, **DG4H**.
+Same value as \(R_{\mathrm{achieved}} / N\). Present on **DG1H**, **DG2**, **DG3**, **DG4**, **DG4H**.
 
 **DG3W** adds **`measured_ws_delivery_fps_x1000`**: wall time between consecutive WebSocket send completions (`lws_write` done → next), i.e. server delivery rate not client render rate.
 
 | CSV | Column | Meaning |
 |-----|--------|---------|
-| DG1/DG4/DG4H | `measured_batch_fps_x1000` | Batch capture fps (repeated on each sample row) |
+| DG4/DG4H | `measured_batch_fps_x1000` | Batch capture fps (repeated on each sample row) |
 | DG1H/DG2/DG3 | `measured_batch_fps_x1000` | Batch capture fps from `capture_us` / inter-buffer wall |
 | DG3W | `measured_ws_delivery_fps_x1000` | WebSocket frame delivery fps (0 on first row) |
 
 Theory target: `applied_rate_hz / sample_count` fps (not logged; compare manually).
 
-| CSV column | Symbol | Meaning |
-|------------|--------|---------|
-| `fill_start_us` | \(usecs[n]\) | DMA USEC timestamp at start of RX block (CB0/CB3) |
-| `ready_us` | \(t_{\mathrm{ready}}\) | CPU time when `states[n]` observed |
-| `local_latency_us` | \(t_{\mathrm{local,latency}}\) | Same as `fill_us` (capture-only latency) |
-| `fill_us` | \(t_{\mathrm{fill}}\) | DMA B RX buffer fill duration |
-| `handoff_us` | \(t_{\mathrm{handoff}}\) | Time between buffer starts (PWM A proxy) |
-| `pingpong_us` | \(t_{\mathrm{pingpong}}\) | Time between buffer ready events |
-| `dma_batch_us` | \(t_{\mathrm{batch}}\) | Wall time between buffer processing |
-| `proc_us` | \(t_{\mathrm{proc}}\) | `memcpy` to publish buffer |
-| `unpack_us` | \(t_{\mathrm{unpack}}\) | Batch raw → ADC extract loop |
-| `volt_us` | \(t_{\mathrm{volt}}\) | Batch voltage float loop |
-
-**Note:** With `-H -M 1`, companion **DG1** rows use `capture_mode=3` and `actual_spi_us = t_{\mathrm{spi,amort}}` (same amortization as DG4H).
-
-**Note:** DMA channels B and C run concurrently during SPI bulk transfer; `dma_b_us` and `dma_c_us` both report `fill_us` as a combined SPI-DMA window, not independent channel times.
-
----
-
 ## 7. End-to-end processing chain (DG1H)
 
 ```latex
-T_{\mathrm{e2e}} \approx t_{\mathrm{fill}} + t_{\mathrm{proc}} + t_{\mathrm{unpack}} + t_{\mathrm{volt}} + t_{\mathrm{publish}}
+T_{\mathrm{Pi},i} = t_{\mathrm{latency},i}\quad\text{(sample acquired} \rightarrow \text{frame published)}
 ```
 
-(`t_{\mathrm{publish}}` is in `-M 3` only, not DG1H.)
+Add the -M 3 queue wait, WebSocket send, RTT and client times for the full path.
 
 ---
 
 ## 9. WebSocket integration timing (DG3 / DG3W, `-M 3`)
 
-**Offline `-H` block capture:** DG2/DG3 batch rows still emit with `capture_us` / `process_us`, **dma_a/b/c_us** (same as DG1H), and DG1H-style `fill_start_us`; WebSocket columns (`publish_us`, `queue_wait_us`, DG3W client metrics) are zero without `-W`.
+**Offline `-H` block capture:** DG2/DG3 batch rows still emit with `capture_us` / `process_us`, **dma_a/b/c_us** (handoff / fill proxies), and `fill_start_us`; WebSocket columns (`publish_us`, `queue_wait_us`, DG3W client metrics) are zero without `-W`.
 
 ### DG2/DG3 hardware DMA columns (`-H`, v0.55+)
 
-Same proxies as DG1H (one row per batch, not per sample):
+Buffer timing proxies (one row per batch, not per sample):
 
 ```latex
 t_{\mathrm{fill}} = t_{\mathrm{ready}} - t_{\mathrm{fill,start}}
@@ -464,11 +402,7 @@ t_{\mathrm{DMA,B,proxy}} = t_{\mathrm{DMA,C,proxy}} = t_{\mathrm{fill}}
 ```
 
 ```latex
-t_{\mathrm{theory,DMA,A}} = T_{\mathrm{theory,pwm,period}} = \frac{10^{6}}{R_s}\ \mu\mathrm{s}
-```
-
-```latex
-t_{\mathrm{theory,DMA,B}} = t_{\mathrm{theory,DMA,C}} = t_{\mathrm{theory,fill}} = 32N\ \mu\mathrm{s}
+t_{\mathrm{theory,DMA,A}} = t_{\mathrm{theory,DMA,B}} = t_{\mathrm{theory,DMA,C}} = \frac{N \cdot 10^{6}}{R_s}\ \mu\mathrm{s}
 ```
 
 Non-`-H` captures: these columns are zero.
