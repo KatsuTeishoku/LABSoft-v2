@@ -92,7 +92,7 @@ t_{\mathrm{pingpong}} = t_{\mathrm{ready},n} - t_{\mathrm{ready},n-1}
 
 | CSV column | Meaning |
 |------------|---------|
-| `overrun_flag` | 1 = buffer dropped; it has no latency values and no DG1 rows |
+| `overrun_flag` | 1 = overrun: only `proc_us` is timed, the timing columns derived from this buffer are empty and it has no DG1 rows. With -H one overrun discards **at least two** buffers (both ping-pong halves), more if the CPU stalled longer, so 2 × overruns is only a lower bound; take the real loss from the gap in `fill_start_us` between the good rows around it. `handoff_us` and `pingpong_us` are also empty on the next row |
 | `first_after_start` | 1 = first buffer after capture (re)started; exclude it from statistics |
 | `fill_start_us` | -H: DMA timestamp; polled: batch start |
 | `fill_us` | includes the CPU's delay in noticing the finished buffer |
@@ -419,6 +419,14 @@ Non-`-H` captures: these columns are zero.
 | DG3W | `client_decode_us` | \(t_{\mathrm{client,decode}}\) | Client ADCS parse (METRICS) |
 | DG3W | `client_render_us` | \(t_{\mathrm{client,render}}\) | Client voltage/UI (METRICS) |
 | DG3W | `client_metrics_seq` | — | ADCT seq client processed |
+
+**Client columns are not about the frame on their row.** A browser report arrives after the frame it timed was drawn. Each report is written once, on the next DG3W row, and `client_metrics_seq` names the frame it timed; on all other rows the four client columns are **empty**. The page sends at most one report per displayed frame (about 60 per second).
+
+- `client_render_us` covers updating the trace data, not the WebGL draw call.
+- Browser timers are coarse (often 0.1 ms), so small values are quantized.
+- Use **one** client while gathering: reports from several pages are not told apart.
+- Set Trigger to **None** or **Auto**. In Normal or Single, `client_metrics_seq` can name a later frame than the one timed.
+- At small N both threads write rows thousands of times a second. Writing the CSV to RAM (`-E /dev/shm/name.csv`, copy it off afterwards) keeps SD card delays out of the capture.
 
 ### Queue wait (publish → send)
 
