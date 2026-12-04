@@ -1025,6 +1025,28 @@ let lastDecodeUs = 0;
 let lastRenderUs = 0;
 let lastMetricsSeq = 0;
 
+/* Frames can arrive far faster than the screen refreshes (2000 per second at 100 samples). Writing
+ * the page's text for each one overloads it, so a frame only marks the text stale and newFrame()
+ * writes it: markers and axis labels once per screen refresh, the info line every 250 ms. */
+const ACQUISITION_INFO_MS = 250;
+let frameUiStale = false;
+let acquisitionInfoStale = false;
+let lastAcquisitionInfoMs = 0;
+
+function flushFrameUi() {
+  if (frameUiStale) {
+    frameUiStale = false;
+    updateTriggerOverlay();
+    updateAxisLabels();
+  }
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (acquisitionInfoStale && now - lastAcquisitionInfoMs >= ACQUISITION_INFO_MS) {
+    acquisitionInfoStale = false;
+    lastAcquisitionInfoMs = now;
+    updateAcquisitionInfo();
+  }
+}
+
 function syncAcquisitionUiFromServerStatus() {
   const rate = serverMetrics.appliedRate;
   const count = serverMetrics.appliedCount;
@@ -1255,7 +1277,7 @@ function ingestPacketMetrics(metrics) {
   packetMetrics.periodNs = metrics.periodNs || 0;
   packetMetrics.vrefMv = metrics.vrefMv || 0;
   setLiveVrefFromMilliVolts(packetMetrics.vrefMv);
-  updateAcquisitionInfo();
+  acquisitionInfoStale = true;
 }
 
 function coerceConnected(value) {
@@ -1446,7 +1468,7 @@ function updateAcquisitionInfo() {
   let lagSuffix = "";
   if (targetIngestFps > 0 && ingestFpsValue > 0 && ingestFpsValue < targetIngestFps * 0.5) {
     lagSuffix =
-      `   |   Client lagging (~${liveCeilingKhz.toFixed(1)} kHz live); consider lower rate or smaller N`;
+      `   |   Client lagging (~${liveCeilingKhz.toFixed(1)} kHz live); consider larger N or lower rate`;
   }
   if (targetIngestFps > 0 && ingestFpsValue > 0) {
     lagSuffix += `   |   Target ingest: ${formatFpsValue(targetIngestFps)} fps`;
@@ -1874,6 +1896,11 @@ function scheduleStreamApply() {
 function syncTimePerDivFromRate() {
   if (timePerDivControl && document.activeElement !== timePerDivControl) {
     timePerDivControl.value = formatTimePerDiv(timePerDivForRate(getTimebaseSampleRate()));
+    // The text on the plot (inline script in Oscilloscope.html) only listens for
+    // user "change" events, so refresh it when the value is set from code.
+    if (typeof window.updateLabels === "function") {
+      window.updateLabels();
+    }
   }
 }
 
@@ -2020,8 +2047,9 @@ function syncTriggerTuningFromUi() {
 
 function setTriggerStatus(text) {
   triggerState.statusText = text;
-  if (triggerControls.status) {
-    triggerControls.status.textContent = `Trigger: ${text}`;
+  const label = `Trigger: ${text}`;
+  if (triggerControls.status && triggerControls.status.textContent !== label) {
+    triggerControls.status.textContent = label;
   }
 }
 
@@ -2225,7 +2253,6 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
   if (adctSeq > 0) {
     lastIngestSeq = adctSeq;
-    lastMetricsSeq = adctSeq;
   }
 
   markConnectionAlive("Connected");
@@ -2322,8 +2349,8 @@ function ingestWebSocketFrame(arrayBuffer) {
       triggerState.waitingForTrigger = true;
       if (mode === "Normal" || mode === "Single") {
         setTriggerStatus(mode === "Single" ? "Single armed" : "Waiting (Normal)");
-        updateTriggerOverlay();
-        updateAcquisitionInfo();
+        frameUiStale = true;
+        acquisitionInfoStale = true;
         // Freeze the plot on the last triggered frame until the next valid edge.
         return;
       }
@@ -2394,10 +2421,13 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
   lastDecodeUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - decodeStart) * 1000;
+  // The report to the server names the frame whose times these are.
+  if (adctSeq > 0) {
+    lastMetricsSeq = adctSeq;
+  }
   recordIngestFps();
-  updateTriggerOverlay();
-  updateAxisLabels();
-  updateAcquisitionInfo();
+  frameUiStale = true;
+  acquisitionInfoStale = true;
 
   if (runState.singleArmed && mode === "None") {
     runState.singleArmed = false;
@@ -3939,8 +3969,9 @@ function newFrame() {
     lastRenderUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - renderStart) * 1000;
     recordDisplayFps();
     reportClientMetrics(lastDecodeUs, lastRenderUs, lastMetricsSeq);
-    updateAcquisitionInfo();
+    acquisitionInfoStale = true;
   }
+  flushFrameUi();
   wglp.update();
   requestAnimationFrame(newFrame);
 }
