@@ -421,6 +421,7 @@ typedef struct {
 static struct lws_context *ws_ctx;
 static pthread_t ws_thread;
 static volatile int ws_running;
+static volatile int ws_thread_exited;
 static pthread_mutex_t ws_mu = PTHREAD_MUTEX_INITIALIZER;
 static WS_RING_SLOT ws_ring[WS_RING_SLOTS];
 static uint32_t ws_publish_seq;
@@ -838,6 +839,8 @@ static void dg1_write_csv(void)
     if (gather_mode != 1)
         return;
     dg_open_log();
+    printf("-M 1: writing the CSV, this can take a while...\n");
+    fflush(stdout);
     n = dg1_log_write(dg_output(), dg_usec_now, ADC_VREF);
     printf("-M 1: wrote %u batches to %s\n", n, gather_csv_path ? gather_csv_path : "stdout");
 }
@@ -2040,6 +2043,7 @@ static void *ws_service_loop(void *arg)
     (void)arg;
     while (ws_running)
         lws_service(ws_ctx, WS_SERVICE_TIMEOUT_MS);
+    ws_thread_exited = 1;
     return NULL;
 }
 
@@ -2069,15 +2073,23 @@ int ws_start(int port)
     return 1;
 }
 
+/* Stops the WebSocket thread before the process exits. Ctrl+C must not depend on
+ * connected pages, so the wait is limited and lws_context_destroy() is left out:
+ * exiting closes the sockets, and the pages then reconnect on their own. */
 void ws_stop(void)
 {
+    int i;
+
     if (!ws_ctx)
         return;
     ws_running = 0;
     lws_cancel_service(ws_ctx);
-    pthread_join(ws_thread, NULL);
-    lws_context_destroy(ws_ctx);
-    ws_ctx = NULL;
+    for (i = 0; i < 100 && !ws_thread_exited; i++)
+        usleep(10000);
+    if (ws_thread_exited)
+        pthread_join(ws_thread, NULL);
+    else
+        fprintf(stderr, "WebSocket thread did not stop within 1 s; exiting anyway\n");
 }
 
 void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, uint32_t rate)
@@ -2943,9 +2955,9 @@ void terminate(int sig)
     closing = 1;
     printf("Closing\n");
 
+    ws_stop();                          /* first: this thread also writes to the CSV (-M 3) */
     dg1_write_csv();
     dg_close_log();
-    ws_stop();
     fg_hw_close();
     fe_release();
 
@@ -2963,7 +2975,8 @@ void terminate(int sig)
     stop_dma(DMA_CHAN_B);
     stop_dma(DMA_CHAN_C);
     unmap_periph_mem(&vc_mem);
-    unmap_periph_mem(&usec_regs);
+    if (!ws_ctx || ws_thread_exited)    /* a thread that is still running reads the timer */
+        unmap_periph_mem(&usec_regs);
     unmap_periph_mem(&pwm_regs);
     unmap_periph_mem(&clk_regs);
     unmap_periph_mem(&spi_regs);
