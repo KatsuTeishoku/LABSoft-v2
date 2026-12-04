@@ -26,6 +26,7 @@ static uint64_t sample_total;
 static uint32_t batch_total;
 static uint32_t last_fill_start, last_ready;
 static int have_last;
+static int last_overrun;            /* an overrun's timestamp is no reference for the next batch */
 static volatile int frozen;         /* set while writing: capture may still be running */
 
 int dg1_log_init(uint32_t sample_cap, uint32_t batch_cap)
@@ -44,6 +45,7 @@ int dg1_log_init(uint32_t sample_cap, uint32_t batch_cap)
     sample_total = 0;
     batch_total = 0;
     have_last = 0;
+    last_overrun = 0;
     frozen = 0;
     return(1);
 }
@@ -51,6 +53,7 @@ int dg1_log_init(uint32_t sample_cap, uint32_t batch_cap)
 void dg1_log_restart(void)
 {
     have_last = 0;
+    last_overrun = 0;
 }
 
 void dg1_log_add(const Dg1Batch *b, const uint32_t *raw, const Dg1Timing *t)
@@ -66,10 +69,13 @@ void dg1_log_add(const Dg1Batch *b, const uint32_t *raw, const Dg1Timing *t)
     r->seq = batch_total + 1;
     r->pos = sample_total;
     r->first = !have_last;
-    r->handoff_us = have_last ? b->fill_start_us - last_fill_start : 0;
-    r->pingpong_us = have_last ? b->ready_us - last_ready : 0;
+    r->handoff_us = (have_last && !b->overrun && !last_overrun) ?
+        b->fill_start_us - last_fill_start : 0;
+    r->pingpong_us = (have_last && !b->overrun && !last_overrun) ?
+        b->ready_us - last_ready : 0;
     last_fill_start = b->fill_start_us;
     last_ready = b->ready_us;
+    last_overrun = (b->overrun != 0);
     have_last = 1;
 
     n = (b->overrun || !raw) ? 0 : b->nsamp;
@@ -133,11 +139,18 @@ static void write_dg1h_row(FILE *fp, const Batch *r, uint32_t (*now_us)(void), d
     volatile uint32_t isink = 0;
     volatile double vsink = 0.0;
 
-    fprintf(fp, "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%.2f,%.3f,",
+    fprintf(fp, "DG1H,%u,%u,%u,%u,%u,%u,%u,%u,%u,",
             r->seq, b->capture_mode, b->buffer_idx, b->nsamp,
             b->requested_rate_hz, b->applied_rate_hz,
-            b->overrun, r->first,
-            b->fill_start_us, fill_us, theory_fill, pct_err(fill_us, theory_fill), theory_spi);
+            b->overrun, r->first, b->fill_start_us);
+
+    /* On an overrun the DMA may already be refilling this buffer, so its start time can be
+     * later than ready_us: fill_us would be wrong (even negative). */
+    if (b->overrun)
+        fprintf(fp, ",%.3f,,%.3f,", theory_fill, theory_spi);
+    else
+        fprintf(fp, "%u,%.3f,%.2f,%.3f,", fill_us, theory_fill,
+                pct_err(fill_us, theory_fill), theory_spi);
 
     if (r->handoff_us)
         fprintf(fp, "%u,%.3f,%.2f,%.1f,%.0f,", r->handoff_us, theory_fill,
@@ -151,14 +164,15 @@ static void write_dg1h_row(FILE *fp, const Batch *r, uint32_t (*now_us)(void), d
     else
         fprintf(fp, ",");
 
-    fprintf(fp, "%u,%u,%u,%.1f,", b->proc_us, b->publish_us, exec_us,
-            (double)exec_us * 1000.0 / b->nsamp);
-
     if (b->overrun)
     {
-        fprintf(fp, ",,,,\n");
+        /* Only the copy ran: nothing was published, so there is no execution time or latency. */
+        fprintf(fp, "%u,,,,,,,,\n", b->proc_us);
         return;
     }
+
+    fprintf(fp, "%u,%u,%u,%.1f,", b->proc_us, b->publish_us, exec_us,
+            (double)exec_us * 1000.0 / b->nsamp);
 
     {
         double done = (double)(uint32_t)(b->done_us - b->fill_start_us);

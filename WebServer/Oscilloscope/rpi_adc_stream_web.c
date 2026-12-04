@@ -459,6 +459,7 @@ static volatile uint32_t dg_client_decode_us;
 static volatile uint32_t dg_client_render_us;
 static volatile uint32_t dg_client_metrics_seq;
 static volatile uint32_t dg_client_handler_us;
+static int dg_client_report_new;      /* METRICS received and not yet written (WS thread only) */
 static uint32_t dg_ctrl_recv_us;
 static int dg_ctrl_status_pending;
 static uint16_t dg_ctrl_status_opcode;
@@ -1310,8 +1311,9 @@ static void dg_emit_mode2_or_3(uint32_t nsamp, uint32_t capture_us,
 static void dg_emit_ws_send_metrics(uint32_t seq, uint32_t queue_wait_us, uint32_t send_us)
 {
     FILE *fp;
-    uint32_t set_lat, client_dec, client_ren, client_seq, client_hdl;
+    uint32_t set_lat;
     uint32_t now_us, ws_delivery_fps_x1000 = 0;
+    char client_cols[64] = ",,,";       /* decode, render, handler, seq: empty = no new report */
 
     if (gather_mode != 3)
         return;
@@ -1323,21 +1325,22 @@ static void dg_emit_ws_send_metrics(uint32_t seq, uint32_t queue_wait_us, uint32
     dg_last_ws_send_complete_us = now_us;
 
     set_lat = dg_set_to_status_us;
-    client_dec = dg_client_decode_us;
-    client_ren = dg_client_render_us;
-    client_seq = dg_client_metrics_seq;
-    client_hdl = dg_client_handler_us;
-
-    if (client_seq != seq)
-        client_dec = client_ren = client_hdl = 0;
+    /* A report arrives after the browser has drawn a frame, so it never describes the frame sent
+     * here. Write each report once, on the next row; client_metrics_seq names the frame it timed. */
+    if (dg_client_report_new)
+    {
+        snprintf(client_cols, sizeof(client_cols), "%u,%u,%u,%u",
+                 dg_client_decode_us, dg_client_render_us,
+                 dg_client_handler_us, dg_client_metrics_seq);
+        dg_client_report_new = 0;
+    }
 
     dg_open_log();
     fp = dg_output();
     dg_mode3_write_headers(fp);
-    fprintf(fp, "DG3W,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    fprintf(fp, "DG3W,%u,%u,%u,%u,%s,%u\n",
             seq, queue_wait_us, send_us, set_lat,
-            client_dec, client_ren, client_hdl, client_seq,
-            ws_delivery_fps_x1000);
+            client_cols, ws_delivery_fps_x1000);
     fflush(fp);
 }
 
@@ -1853,6 +1856,7 @@ static void ws_handle_control_frame(struct lws *wsi, WS_CLIENT_STATE *ps,
             dg_client_render_us = count;
             dg_client_metrics_seq = flags;
             dg_client_handler_us = rate + count;
+            dg_client_report_new = 1;
             break;
         default:
             break;
@@ -1866,6 +1870,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 
     switch (reason)
     {
+        case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
+            /* A frame was published (or ws_stop woke us). wsi is not a connection here. */
+            lws_callback_on_writable_all_protocol(lws_get_context(wsi), lws_get_protocol(wsi));
+            break;
         case LWS_CALLBACK_ESTABLISHED:
             if (ps)
             {
@@ -2160,8 +2168,12 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
         fprintf(stderr, "ADCS frame: rate=%u count=%u t0=%u period_ns=%u\n",
                 rate, count, t0_us, period_ns);
 
+    /* This is the capture thread: lws_cancel_service() is the only libwebsockets call that is
+     * safe here. It wakes the service thread, which then asks for the sockets to be written
+     * (LWS_CALLBACK_EVENT_WAIT_CANCELLED). Asking from here did not wake it, so frames waited
+     * until a browser happened to send something. */
     if (ws_ctx)
-        lws_callback_on_writable_all_protocol(ws_ctx, &ws_protocols[0]);
+        lws_cancel_service(ws_ctx);
 }
 
 // Main program
@@ -2957,7 +2969,8 @@ void terminate(int sig)
 
     ws_stop();                          /* first: this thread also writes to the CSV (-M 3) */
     dg1_write_csv();
-    dg_close_log();
+    if (!ws_ctx || ws_thread_exited)    /* never close the CSV under a thread still writing it */
+        dg_close_log();                 /* otherwise exit() flushes it */
     fg_hw_close();
     fe_release();
 
