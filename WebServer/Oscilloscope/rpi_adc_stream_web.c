@@ -24,7 +24,7 @@
 //   -K <Hz>  SPI clock (default 1 MHz; clamped 10 kHz .. theoretical max SCLK = SPI_core/2)
 //   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it unless -Z.
 //   -Z       lock -R: ignore WebClient sample-rate changes (fixed-rate experiments)
-//   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 1250)
+//   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 985)
 //   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: automatic from -K
 //            (1 up to 12.5 MHz, 0 for 16.5 .. 21.5 MHz); see adc_shift_for_clock()
 //   -Q <start> <stop> <step>  offline rate sweep (needs -H): captures -N samples (default 2000) x5 at
@@ -222,8 +222,13 @@ static uint32_t spi_freq_hz = DEFAULT_SPI_FREQ_HZ;     /* requested (-K) */
 static uint32_t spi_freq_actual = DEFAULT_SPI_FREQ_HZ; /* measured after init_spi */
 static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAMPLE;
 /* DMA/PWM allowance added to one 32-clock SPI frame when computing the max rate (-X <ns>).
- * 1000 ns allowed 266.7 kHz at 12.5 MHz, which glitched on hardware; 1250 ns caps it at 250 kHz. */
-static uint32_t hw_overhead_ns = 1250;
+ * 985 ns was measured on 5 Dec 2026: at 41.667 MHz the DMA free-runs at 570.3 kHz (1.7535 us per sample,
+ * minus the 0.768 us transfer).  With it the max is the highest rate verified 3 of 3 with clean data and
+ * 0 overruns at every clock from 12.5 to 25 MHz, the chip-select rate checked on an AD2:
+ * 266.7 kHz at 12.5, 285.7 at 13.889, 307.7 at 15.625, 333.3 at 17.857, 363.6 at 20.833, 400 at 25 MHz;
+ * 41.667 MHz gives 500 kHz (571.4 kHz is above the limit, where the DMA no longer follows the PWM).
+ * The earlier 1250 ns was set from runs that failed on server overruns, not on the ADC. */
+static uint32_t hw_overhead_ns = 985;
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -732,7 +737,7 @@ static void pwm_apply_sample_rate(uint32_t rate)
 
 /*
  * Safe maximum dual-sample rate for an SPI clock: one sample needs 32 SCLK
- * (32e9 / f_sclk ns) plus a DMA/PWM overhead allowance (-X, default 1000 ns).
+ * (32e9 / f_sclk ns) plus a DMA/PWM overhead allowance (-X, default 985 ns).
  * Rounded down to a rate the PWM can actually pace.
  */
 static uint32_t hw_compute_max_rate(uint32_t spi_hz)
