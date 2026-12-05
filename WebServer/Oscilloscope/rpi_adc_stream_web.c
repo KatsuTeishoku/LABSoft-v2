@@ -35,6 +35,8 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
+//   -b <2|3>  -H receive blocks the DMA cycles through (default 3). 3 gives the server two block times,
+//            not one, to collect a finished block before the DMA writes over it; -b 2 is the old ping-pong.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
 // sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000 -M 3 -E ws.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
@@ -189,11 +191,13 @@ static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
 #define MAX_SAMPS       16383
 #define SAMP_SIZE       4
 #define BUFF_LEN        (MAX_SAMPS * SAMP_SIZE)
-#define MAX_BUFFS       2
+/* -H receive blocks the DMA cycles through: 3 (the default) or 2 (-b 2, the original ping-pong). */
+#define HW_RX_MAX_BLOCKS 3
+#define MAX_BUFFS       HW_RX_MAX_BLOCKS
 #define VC_MEM_SIZE     (PAGE_SIZE + (BUFF_LEN * MAX_BUFFS))
 
 // DMA control block macros
-#define NUM_CBS         15          /* LABSoft cbs[15]; indices 0-10 active for -H */
+#define NUM_CBS         15          /* LABSoft cbs[15]; indices 0-10 active for -H, 11-13 for -b 3 */
 #define HW_NUM_CBS      11          /* RX CB0-5 (USEC+ping-pong), TX CB6, PWM CB7-10 */
 #define HW_USEC_TI      HW_SPI_RX_TI
 #define REG(r, a)       REG_BUS_ADDR(r, a)
@@ -237,6 +241,11 @@ static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAM
  * 41.667 MHz gives 500 kHz (571.4 kHz is above the limit, where the DMA no longer follows the PWM).
  * The earlier 1250 ns was set from runs that failed on server overruns, not on the ADC. */
 static uint32_t hw_overhead_ns = 985;
+/* -b <2|3>: -H receive blocks. With 2 the server has one block time to collect a finished block before the
+ * DMA writes over it; with 3 it has two. A/B on 6 Dec 2026 (41.667 MHz, 500 kHz, N 2000, page streaming,
+ * runs alternating): -b 2 passed 6 of 8 (1 and 2 blocks lost), -b 3 passed 8 of 8 with 0 lost, the same
+ * block time (4000 us) and clean data. Few runs, so not proven, but no cost seen beyond 64 KB. */
+static int hw_rx_blocks = 3;
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -2410,7 +2419,17 @@ int main(int argc, char *argv[])
         {
             switch (toupper(argv[args][1]))
             {
-            case 'B':                   // -B: show buffer info
+            case 'B':                   // -B: show buffer info; -b <2|3>: -H DMA receive blocks
+                if (argv[args][1] == 'b')
+                {
+                    if (args>=argc-1 || (atoi(argv[args+1]) != 2 && atoi(argv[args+1]) != 3))
+                    {
+                        fprintf(stderr, "Error: -b takes 2 or 3 (DMA receive blocks)\n");
+                        exit(1);
+                    }
+                    hw_rx_blocks = atoi(argv[++args]);
+                    break;
+                }
                 show_buffer_info = 1;
                 break;
             case 'C':                   // -C: continuous single-sample mode
@@ -2857,8 +2876,8 @@ int main(int argc, char *argv[])
         }
         printf("WebSocket server on port %d (subprotocols adc-stream, fg)\n", websocket_port);
         if (hw_dma)
-            printf("Capture mode: hardware-DMA (-H demo) | ring=%u | trailer=ADCT | status=ACK\n",
-                   WS_RING_SLOTS);
+            printf("Capture mode: hardware-DMA (-H demo) | ring=%u | rx_blocks=%d | trailer=ADCT | status=ACK\n",
+                   WS_RING_SLOTS, hw_rx_blocks);
         else if (hw_pwm_hybrid)
             printf("Capture mode: PWM-hybrid (-P) hardware pace + polled SPI | ring=%u | trailer=ADCT\n",
                    WS_RING_SLOTS);
@@ -3367,8 +3386,14 @@ typedef struct {
      *   cbs[4-5]  SPI RX single-buffer alternate (unused; kept for parity)
      *   cbs[6]    SPI TX self-loop
      *   cbs[7-10] PWM pacing: duty -> CS fifo clr -> DLEN -> CS start -> cb7
+     *   cbs[11-13] SPI RX block 3 (-b 3)
      */
-    DMA_CB cbs[NUM_CBS];
+    DMA_CB cbs[NUM_CBS - 1];
+    /* Block 3's timestamp and done flag (-b 3), in the unused 15th control-block slot: next to the other
+     * flags, and every field after it stays where it was before -b existed. Kept here on purpose: with
+     * them after rxd (196 KB away) each pass through block 3 cost 2 samples at 500 kHz (6 Dec 2026). */
+    volatile uint32_t usec3, state3;
+    uint32_t cb14_pad[sizeof(DMA_CB) / 4 - 2];
     uint32_t spi_samp_size;
     uint32_t spi_cs;
     uint32_t spi_cs_fifo_reset;
@@ -3379,8 +3404,9 @@ typedef struct {
      * Keep block 2 next to block 1: with a fixed rxd2[MAX_SAMPS] 64 KB away the DMA ran about
      * 11 ns slower per sample at 41.667 MHz (566.9 vs 570.5 kHz with 571.4 kHz requested,
      * 6 Dec 2026). Back to back it runs 570.0 kHz; the last 1.5 ns is not from block 2's
-     * position (rxd[2048], the old layout, measured the same) and is not explained yet. */
-    uint32_t rxd[2 * MAX_SAMPS];
+     * position (rxd[2048], the old layout, measured the same) and is not explained yet.
+     * With -b 3, block 3 follows at rxd[2N]. */
+    uint32_t rxd[HW_RX_MAX_BLOCKS * MAX_SAMPS];
     /* -P PWM hybrid (DMA-A pace only; SPI polled) */
     uint32_t pwm_val;
     uint32_t pace_vals[2];
@@ -3390,11 +3416,61 @@ typedef struct {
 
 /* Samples per block the RX control blocks were last set up for (hw_dma_config_cbs). */
 static int hw_rx_split = MAX_SAMPS;
+/* Receive blocks in use: hw_rx_blocks for a running -H stream, 2 otherwise (set by hw_dma_config_cbs). */
+static int hw_rx_n = 2;
 #define HW_RXD1(dp)     ((dp)->rxd)
 #define HW_RXD2(dp)     ((dp)->rxd + hw_rx_split)
+#define HW_RXD(dp, n)   ((dp)->rxd + (n) * hw_rx_split)
+#define HW_STATE(dp, n) ((n) < 2 ? &(dp)->states[(n)] : &(dp)->state3)
+#define HW_USEC(dp, n)  ((n) < 2 ? &(dp)->usecs[(n)] : &(dp)->usec3)
+
+/*
+ * The DMA fills the blocks in ring order and the server clears the oldest first, so the finished
+ * blocks are always a run that ends just behind the block being filled. The oldest finished block is
+ * the one whose ring predecessor is not finished. Returns it, or -1 when none is finished. When every
+ * block is finished the DMA is already writing over one of them: returns 0, and the copy is then
+ * thrown away by hw_rx_overrun() (the same result as the original two-block code).
+ */
+static int hw_rx_oldest(ADC_DMA_DATA *dp)
+{
+    int n, k = hw_rx_n, any = 0;
+
+    for (n = 0; n < k; n++)
+    {
+        if (*HW_STATE(dp, n))
+        {
+            any = 1;
+            if (!*HW_STATE(dp, (n + k - 1) % k))
+                return(n);
+        }
+    }
+    return(any ? 0 : -1);
+}
+
+/* After copying block n: the DMA has written over it if every other block is finished, because the DMA
+ * starts on block n as soon as it finishes the block before it. With 2 blocks this is states[n^1]. */
+static int hw_rx_overrun(ADC_DMA_DATA *dp, int n)
+{
+    int i, k = hw_rx_n;
+
+    for (i = 1; i < k; i++)
+        if (!*HW_STATE(dp, (n + i) % k))
+            return(0);
+    return(1);
+}
+
+static void hw_rx_clear_all(ADC_DMA_DATA *dp)
+{
+    int n;
+
+    for (n = 0; n < HW_RX_MAX_BLOCKS; n++)
+        *HW_STATE(dp, n) = 0;
+}
 
 _Static_assert(MAX_SAMPS * SAMP_SIZE <= 0xFFFF,
                "one RX block must fit the 16-bit TXFR_LEN of a DMA Lite channel");
+_Static_assert(offsetof(ADC_DMA_DATA, spi_samp_size) == NUM_CBS * sizeof(DMA_CB),
+               "block 3's flags must fill exactly the 15th control-block slot");
 _Static_assert(sizeof(ADC_DMA_DATA) <= VC_MEM_SIZE,
                "ADC_DMA_DATA must fit the uncached VideoCore block");
 
@@ -3567,6 +3643,9 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     uint32_t block_len = (uint32_t)nsamp * 4u;
 
     hw_rx_split = nsamp;
+    hw_rx_n = single ? 2 : hw_rx_blocks;
+    dp->usec3 = 0;
+    dp->state3 = 0;
     dp->spi_samp_size = 4;
     dp->spi_cs = HW_SPI_CS_TA_DMA;
     dp->spi_cs_fifo_reset = HW_SPI_CS_FIFO_RST;
@@ -3622,8 +3701,33 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     dp->cbs[5].dest_ad = MEM(mp, &dp->states[1]);
     dp->cbs[5].tfr_len = 4;
     dp->cbs[5].stride = 0;
-    dp->cbs[5].next_cb = CBS(0);
+    dp->cbs[5].next_cb = hw_rx_n == 3 ? CBS(11) : CBS(0);
     dp->cbs[5].debug = 0;
+
+    /* -b 3: block 3 (CB11-13, the same three steps), then back to block 1. */
+    dp->cbs[11].ti = HW_USEC_TI;
+    dp->cbs[11].srce_ad = REG(usec_regs, USEC_TIME);
+    dp->cbs[11].dest_ad = MEM(mp, &dp->usec3);
+    dp->cbs[11].tfr_len = 4;
+    dp->cbs[11].stride = 0;
+    dp->cbs[11].next_cb = CBS(12);
+    dp->cbs[11].debug = 0;
+
+    dp->cbs[12].ti = HW_SPI_RX_TI;
+    dp->cbs[12].srce_ad = REG(spi_regs, SPI_FIFO);
+    dp->cbs[12].dest_ad = MEM(mp, HW_RXD(dp, 2));
+    dp->cbs[12].tfr_len = block_len;
+    dp->cbs[12].stride = 0;
+    dp->cbs[12].next_cb = CBS(13);
+    dp->cbs[12].debug = 0;
+
+    dp->cbs[13].ti = HW_SPI_RX_STA_TI;
+    dp->cbs[13].srce_ad = REG(spi_regs, SPI_CS);
+    dp->cbs[13].dest_ad = MEM(mp, &dp->state3);
+    dp->cbs[13].tfr_len = 4;
+    dp->cbs[13].stride = 0;
+    dp->cbs[13].next_cb = CBS(0);
+    dp->cbs[13].debug = 0;
 
     dp->cbs[6].ti = HW_SPI_TX_TI;
     dp->cbs[6].srce_ad = MEM(mp, &dp->tx_word);
@@ -3912,17 +4016,16 @@ void adc_stream_start(void)
 static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
 {
     ADC_DMA_DATA *dp = mp->virt;
-    uint32_t n, batch_seq = dg_batch_seq + 1;
+    uint32_t batch_seq = dg_batch_seq + 1;
+    int n = hw_rx_oldest(dp);
 
-    for (n = 0; n < 2; n++)
     {
-        if (dp->states[n])
+        if (n >= 0)
         {
             uint32_t ready_us = dg_usec_now();
-            uint32_t fill_start = dp->usecs[n];
+            uint32_t fill_start = *HW_USEC(dp, n);
             uint32_t proc_t0, proc_us, batch_us = 0;
-            const uint32_t *src = n ? (const uint32_t *)HW_RXD2(dp) :
-                                    (const uint32_t *)HW_RXD1(dp);
+            const uint32_t *src = (const uint32_t *)HW_RXD(dp, n);
 
             proc_t0 = dg_usec_now();
             hw_dma_copy_samples(rx_buff, src, nsamp);
@@ -3942,8 +4045,7 @@ static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
                                                             batch_us),
                                    fill_start, ready_us, n);
             }
-            dp->states[n] = 0;
-            break;
+            *HW_STATE(dp, n) = 0;
         }
     }
 }
@@ -4294,14 +4396,15 @@ void adc_stream_wait(void)
 
     if (hw_dma)
     {
-        while (--n > 0 && !dp->states[0] && !dp->states[1])
+        int b;
+
+        while (--n > 0 && hw_rx_oldest(dp) < 0)
             usleep(10);
         if (n <= 0)
             fprintf(stderr, "Hardware DMA wait timeout\n");
-        if (dp->states[0] && dp->usecs[0] == 0)
-            dp->usecs[0] = dg_usec_now();
-        if (dp->states[1] && dp->usecs[1] == 0)
-            dp->usecs[1] = dg_usec_now();
+        for (b = 0; b < hw_rx_n; b++)
+            if (*HW_STATE(dp, b) && *HW_USEC(dp, b) == 0)
+                *HW_USEC(dp, b) = dg_usec_now();
     }
     else
         dma_wait(DMA_CHAN_B);
@@ -4326,26 +4429,27 @@ void adc_stream_stop(void)
 int adc_stream_ws(MEM_MAP *mp, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
-    uint32_t n, usec;
+    uint32_t usec;
+    int n;
     static uint32_t hw_batch_t0;
 
-    for (n=0; n<2; n++)
+    n = hw_rx_oldest(dp);   /* oldest finished block (blocks 1 and 2, or 1 to 3 with -b 3) */
     {
-        if (dp->states[n])
+        if (n >= 0)
         {
             uint32_t block_start = samp_total;
             uint32_t t0_rel;
             uint32_t ready_us = dg_usec_now();
             uint32_t batch_us = hw_batch_t0 ? ready_us - hw_batch_t0 : 0;
             uint32_t proc_t0, proc_us;
-            const uint32_t *src = n ? (const uint32_t *)HW_RXD2(dp) : (const uint32_t *)HW_RXD1(dp);
+            const uint32_t *src = (const uint32_t *)HW_RXD(dp, n);
             uint32_t batch_seq = dg_batch_seq + 1;
 
             samp_total += nsamp;
             proc_t0 = dg_usec_now();
             hw_dma_copy_samples(rx_buff, src, (int)nsamp);
             proc_us = dg_usec_now() - proc_t0;
-            usec = dp->usecs[n];
+            usec = *HW_USEC(dp, n);
             if (usec == 0)
                 usec = ready_us;
             if (usec_start == 0)
@@ -4357,15 +4461,15 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
             hw_batch_t0 = ready_us;
 
-            if (dp->states[n^1])
+            if (hw_rx_overrun(dp, n))
             {
-                dp->states[0] = dp->states[1] = 0;
+                hw_rx_clear_all(dp);
                 overrun_total++;
                 dg1_commit(DG_CAP_HW_DMA, n, (uint32_t)nsamp, usec, ready_us,
                            dg_usec_now(), proc_us, 0, 1, NULL);
-                break;
+                return 0;
             }
-            dp->states[n] = 0;
+            *HW_STATE(dp, n) = 0;
             if (verbose && hw_dma && block_start == 0)
             {
                 uint32_t r0 = rx_buff[0];
@@ -4615,24 +4719,24 @@ int adc_stream_ws_pwm_hybrid(MEM_MAP *mp, int nsamp)
 int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
-    uint32_t i, n, usec, slen=0;
-    for (n=0; n<2 && slen==0; n++)
+    uint32_t i, usec, slen=0;
+    int n = hw_rx_oldest(dp);
     {
-        if (dp->states[n])
+        if (n >= 0)
         {
             samp_total += nsamp;
-            hw_dma_copy_samples(rx_buff, n ? (const uint32_t *)HW_RXD2(dp) : (const uint32_t *)HW_RXD1(dp),
-                                (int)nsamp);
-            usec = dp->usecs[n];
+            hw_dma_copy_samples(rx_buff, (const uint32_t *)HW_RXD(dp, n), (int)nsamp);
+            usec = *HW_USEC(dp, n);
             if (usec == 0)
                 usec = dg_usec_now();
-            if (dp->states[n^1])
+            if (hw_rx_overrun(dp, n))
             {
-                dp->states[0] = dp->states[1] = 0;
+                hw_rx_clear_all(dp);
                 overrun_total++;
-                break;
+                vals[0] = 0;
+                return(0);
             }
-            dp->states[n] = 0;
+            *HW_STATE(dp, n) = 0;
             if (usec_start == 0)
                 usec_start = usec;
             if (!lockstep || fifo_freespace(fifo_fd)>=fifo_size)
