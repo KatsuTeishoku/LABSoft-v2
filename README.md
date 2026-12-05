@@ -158,6 +158,7 @@ sudo ./rpi_adc_stream_web -W [options]
 | `-G <fps>` | WebSocket target frame rate |
 | `-Y <hz>` | PWM pacing clock in Hz (>= 10000) |
 | `-A <cpus>` | CPUs the server runs on, for example `1-3` or `2,3`. Default: every CPU except 0, which takes the hardware interrupts. `-A all` turns pinning off. At 41.667 MHz with the page streaming this cut overruns from 75 to 5 in 12 runs (6 Dec 2026) |
+| `-b <2\|3>` | Receive blocks the DMA cycles through with `-H` (default 3). With 3 the server has two block times, not one, to collect a block before the DMA writes over it. At 500 kHz, N 2000, with the page: `-b 2` passed 6 of 8 runs, `-b 3` 8 of 8 (6 Dec 2026). `-b 2` is the original ping-pong |
 | `-L` | Lockstep streaming |
 | `-C` | Continuous single-sample mode |
 | `-S <name>` | Stream into a named pipe (FIFO) |
