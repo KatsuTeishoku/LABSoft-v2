@@ -151,8 +151,8 @@ sudo ./rpi_adc_stream_web -W [options]
 | `-X <ns>` | Per-sample DMA overhead used for the maximum sample rate (default 985, measured) |
 | `-Q <start> <stop> <step>` | Offline rate sweep that measures which sample rates really work for the current `-K` (needs `-H`; feed a sine, triangle or DC input) |
 | `-R <rate>` | Initial sample rate in samples/s. The browser can change it unless `-Z` is given |
-| `-Z` | Lock the rate to `-R` (ignore sample rate changes from the browser) |
-| `-N <count>` | Samples per block |
+| `-Z` | Lock the rate to `-R` and the block size to `-N` (ignore rate and Samples changes from the browser) |
+| `-N <count>` | Samples per block, 1 to 16,383 (one DMA Lite transfer holds at most 65,535 bytes). The browser can change it unless `-Z` is given |
 | `-I <n>` | Number of input channels |
 | `-F <n>` | Output data format |
 | `-G <fps>` | WebSocket target frame rate |
