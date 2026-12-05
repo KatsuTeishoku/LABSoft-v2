@@ -70,6 +70,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -2177,6 +2178,52 @@ void ws_publish_batch(const uint32_t *samples, uint32_t count, uint32_t t0_us, u
 }
 
 // Main program
+/* One copy at a time. A second copy would set up the SPI, PWM, DMA and front-end pins that the
+ * running copy uses, fail to bind the port, and on exit stop DMA channels A, B and C under it.
+ * The kernel drops an flock when the process ends, however it ends, so no stale lock is left.
+ * The fd stays open for the life of the process. Returns 0 if another copy holds the lock. */
+#define INSTANCE_LOCK_PATH "/run/lock/rpi_adc_stream_web.lock"
+
+static int instance_lock_fd = -1;
+
+static int instance_lock_take(void)
+{
+    char buf[32];
+    ssize_t n;
+    int len;
+    int fd = open(INSTANCE_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+
+    if (fd < 0)
+    {
+        fprintf(stderr, "Note: cannot open %s (%s); no check for a second copy\n",
+                INSTANCE_LOCK_PATH, strerror(errno));
+        return 1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0)
+    {
+        if (errno != EWOULDBLOCK)
+        {
+            fprintf(stderr, "Note: cannot lock %s (%s); no check for a second copy\n",
+                    INSTANCE_LOCK_PATH, strerror(errno));
+            close(fd);
+            return 1;
+        }
+        n = read(fd, buf, sizeof(buf) - 1);
+        buf[n > 0 ? n : 0] = '\0';
+        buf[strcspn(buf, "\r\n")] = '\0';
+        fprintf(stderr, "Error: rpi_adc_stream_web is already running (pid %s).\n"
+                "Stop it first (Ctrl+C in its terminal, or: sudo kill %s). Nothing was changed.\n",
+                buf[0] ? buf : "unknown", buf[0] ? buf : "<pid>");
+        close(fd);
+        return 0;
+    }
+    len = snprintf(buf, sizeof(buf), "%d\n", (int)getpid());
+    if (ftruncate(fd, 0) != 0 || write(fd, buf, (size_t)len) != len)
+        fprintf(stderr, "Note: could not write the pid to %s\n", INSTANCE_LOCK_PATH);
+    instance_lock_fd = fd;
+    return 1;
+}
+
 int main(int argc, char *argv[])
 {
     int args=0, f;
@@ -2397,6 +2444,9 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Error: -M 4 with both -H and -P; use one capture mode only\n");
         exit(1);
     }
+    /* Before the CSV and the hardware: a refused copy must leave both untouched. */
+    if (!instance_lock_take())
+        exit(1);
     if (gather_mode && gather_csv_path)
         dg_open_log();
     if (gather_mode == 1)
