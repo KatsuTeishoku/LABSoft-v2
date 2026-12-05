@@ -184,7 +184,9 @@ static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
 #define ADC_REQUEST(c)  {0xFF, 0xFF, 0x00, 0x00}
 
 // Non-cached memory size
-#define MAX_SAMPS       2048    // Increased to support 2000 samples per block
+/* Samples per block. The RX block is one DMA transfer on a Lite channel (8), whose
+ * TXFR_LEN is 16 bits: at most 65,535 bytes = 16,383 samples of 4 bytes. */
+#define MAX_SAMPS       16383
 #define SAMP_SIZE       4
 #define BUFF_LEN        (MAX_SAMPS * SAMP_SIZE)
 #define MAX_BUFFS       2
@@ -3375,6 +3377,11 @@ typedef struct {
     volatile uint32_t pace_flag;
     DMA_CB pace_cbs[4];
 } ADC_DMA_DATA;
+
+_Static_assert(MAX_SAMPS * SAMP_SIZE <= 0xFFFF,
+               "one RX block must fit the 16-bit TXFR_LEN of a DMA Lite channel");
+_Static_assert(sizeof(ADC_DMA_DATA) <= VC_MEM_SIZE,
+               "ADC_DMA_DATA must fit the uncached VideoCore block");
 
 #define MEM_WT_TI  (DMA_WAIT_RESP)
 
