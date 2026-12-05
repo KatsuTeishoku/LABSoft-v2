@@ -31,6 +31,9 @@
 //            each rate WITHOUT the hw-max clamp and prints glitches / bad frames / achieved rate.
 //            Feed a sine or DC (not a square wave).  e.g. -H -K 12500000 -Q 200000 300000 10000
 //   -Y <Hz>  PWM pacing clock (default 1 MHz; auto-doubles up to 2 MHz so pwm_range stays >= 16)
+//   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
+//            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
+//            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
 // sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000 -M 3 -E ws.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
@@ -62,6 +65,8 @@
 //           The server replies with a STATUS frame whose frontend word reports the applied state.
 
 
+#define _GNU_SOURCE                     /* cpu_set_t and sched_setaffinity() */
+#include <sched.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -2229,6 +2234,82 @@ static int instance_lock_take(void)
     return 1;
 }
 
+/* CPU pinning (-A). Runs before any thread starts, so the WebSocket thread inherits it. */
+static const char *cpu_affinity_arg = NULL;     /* NULL: every CPU except 0 */
+
+static void cpu_affinity_apply(void)
+{
+    cpu_set_t set;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    const char *p;
+    char shown[64];
+    int len = 0, c, any = 0;
+
+    if (cpu_affinity_arg && !strcmp(cpu_affinity_arg, "all"))
+    {
+        printf("CPU affinity: all CPUs (-A all)\n");
+        return;
+    }
+    if (ncpu < 2)
+    {
+        printf("CPU affinity: not set (%ld CPU online)\n", ncpu);
+        return;
+    }
+    CPU_ZERO(&set);
+    if (!cpu_affinity_arg)
+    {
+        for (c = 1; c < ncpu && c < CPU_SETSIZE; c++)
+            CPU_SET(c, &set);
+    }
+    else
+    {
+        for (p = cpu_affinity_arg; *p; )
+        {
+            char *end;
+            long a = strtol(p, &end, 10), b = a;
+
+            if (end == p)
+            {
+                fprintf(stderr, "Error: -A expects CPUs such as 1-3 or 2,3, or all\n");
+                exit(1);
+            }
+            if (*end == '-')
+            {
+                p = end + 1;
+                b = strtol(p, &end, 10);
+                if (end == p)
+                {
+                    fprintf(stderr, "Error: -A expects CPUs such as 1-3 or 2,3, or all\n");
+                    exit(1);
+                }
+            }
+            if (a < 0 || b < a || b >= ncpu)
+            {
+                fprintf(stderr, "Error: -A %s: CPUs must be 0 .. %ld\n", cpu_affinity_arg, ncpu - 1);
+                exit(1);
+            }
+            for (c = (int)a; c <= (int)b; c++)
+                CPU_SET(c, &set);
+            p = (*end == ',') ? end + 1 : end;
+            if (*end && *end != ',')
+            {
+                fprintf(stderr, "Error: -A expects CPUs such as 1-3 or 2,3, or all\n");
+                exit(1);
+            }
+        }
+    }
+    if (sched_setaffinity(0, sizeof(set), &set) != 0)
+    {
+        fprintf(stderr, "Note: could not pin the server to CPUs (%s); running on all CPUs\n", strerror(errno));
+        return;
+    }
+    shown[0] = '\0';
+    for (c = 0; c < ncpu && c < CPU_SETSIZE && len < (int)sizeof(shown) - 4; c++)
+        if (CPU_ISSET(c, &set))
+            len += snprintf(shown + len, sizeof(shown) - len, "%s%d", any++ ? "," : "", c);
+    printf("CPU affinity: %s (%s)\n", shown, cpu_affinity_arg ? "-A" : "default: off CPU 0, which takes the interrupts");
+}
+
 int main(int argc, char *argv[])
 {
     int args=0, f;
@@ -2419,6 +2500,14 @@ int main(int argc, char *argv[])
             case 'W':                   // -W: websocket streaming
                 websocket_enabled = 1;
                 break;
+            case 'A':                   // -A <cpus|all>: CPU pinning (default: all but CPU 0)
+                if (args>=argc-1 || !argv[args+1][0])
+                {
+                    fprintf(stderr, "Error: -A requires CPUs (e.g. -A 1-3) or all\n");
+                    exit(1);
+                }
+                cpu_affinity_arg = argv[++args];
+                break;
             default:
                 printf("Error: unrecognised option '%s'\n", argv[args]);
                 exit(1);
@@ -2452,6 +2541,7 @@ int main(int argc, char *argv[])
     /* Before the CSV and the hardware: a refused copy must leave both untouched. */
     if (!instance_lock_take())
         exit(1);
+    cpu_affinity_apply();
     if (gather_mode && gather_csv_path)
         dg_open_log();
     if (gather_mode == 1)
