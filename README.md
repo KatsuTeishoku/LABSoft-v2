@@ -157,6 +157,7 @@ sudo ./rpi_adc_stream_web -W [options]
 | `-F <n>` | Output data format |
 | `-G <fps>` | WebSocket target frame rate |
 | `-Y <hz>` | PWM pacing clock in Hz (>= 10000) |
+| `-A <cpus>` | CPUs the server runs on, for example `1-3` or `2,3`. Default: every CPU except 0, which takes the hardware interrupts. `-A all` turns pinning off. At 41.667 MHz with the page streaming this cut overruns from 75 to 5 in 12 runs (6 Dec 2026) |
 | `-L` | Lockstep streaming |
 | `-C` | Continuous single-sample mode |
 | `-S <name>` | Stream into a named pipe (FIFO) |
@@ -202,6 +203,7 @@ sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
 A healthy start prints:
 
 ```text
+CPU affinity: 1,2,3 (default: off CPU 0, which takes the interrupts)
 ADC decode shift J=1 (auto from the SPI clock)
 SPI clock: 12500000 Hz (hw max dual-sample rate 250000 Hz)
 Capture mode: hardware-DMA (-H demo) | ring=4 | trailer=ADCT | status=ACK
