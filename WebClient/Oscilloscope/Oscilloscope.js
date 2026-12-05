@@ -81,7 +81,8 @@ function resizeScopeIfNeeded(forceLineRebuild = false) {
 
 syncScopeCanvasSize();
 
-const MAX_SAMPLE_COUNT = 2000;
+// Matches the server's MAX_SAMPS (one DMA Lite block: 65,535 bytes / 4); the server clamps too.
+const MAX_SAMPLE_COUNT = 16383;
 // One dual sample needs 32 SCLK plus a DMA/PWM overhead allowance (server default
 // -X 985 ns, measured).  Running at SPI/32 exactly leaves no time for the DMA chain and the
 // capture stalls, so the max is 1e9 / (32e9/f_sclk + overhead), e.g. 12.5 MHz -> ~282 kHz.
