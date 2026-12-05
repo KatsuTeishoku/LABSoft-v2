@@ -148,7 +148,7 @@ sudo ./rpi_adc_stream_web -W [options]
 | `-U` | Force single-sample SPI |
 | `-K <hz>` | SPI clock in Hz: the 250 MHz core clock divided by an even number. Default 12.5 MHz. See [Choosing the SPI clock](#choosing-the-spi-clock) |
 | `-J <0\|1\|2>` | ADC decode shift. Default: automatic from `-K` (1 up to 12.5 MHz, 0 for 16.5 to 21.5 MHz) |
-| `-X <ns>` | Per-sample DMA overhead used for the maximum sample rate (default 1250) |
+| `-X <ns>` | Per-sample DMA overhead used for the maximum sample rate (default 985, measured) |
 | `-Q <start> <stop> <step>` | Offline rate sweep that measures which sample rates really work for the current `-K` (needs `-H`; feed a sine, triangle or DC input) |
 | `-R <rate>` | Initial sample rate in samples/s. The browser can change it unless `-Z` is given |
 | `-Z` | Lock the rate to `-R` (ignore sample rate changes from the browser) |
@@ -233,30 +233,31 @@ Open <http://localhost:8000/WebClient/Oscilloscope/Oscilloscope.html>. Set the *
 | Rate shown differs from the box | The server rounds to a rate the PWM can make and caps at the hardware max |
 ### Choosing the SPI clock
 
-The SPI clock sets the maximum sample rate. One dual sample (both ADCs) takes 32 SPI clock ticks plus a fixed 1250 ns overhead, and the PWM pacing rounds the result down to a rate it can produce:
+The SPI clock sets the maximum sample rate. One dual sample (both ADCs) takes 32 SPI clock ticks plus a fixed 985 ns DMA overhead, and the PWM pacing rounds the result down to a rate it can produce:
 
 ```text
 T_bit    = 1 / f_SCLK
-period   = 32 x T_bit + 1250 ns
+period   = 32 x T_bit + 985 ns
 raw_max  = 1e9 / period                       (Hz)
 max_rate = largest 4e6 / n  <=  raw_max       (n = whole PWM range)
 ```
 
-The ADC data also reaches the Pi about 100 ns late, which is a different number of bits at each SPI clock. The server therefore uses a decode shift `J = 2 - k`, where `k = round(d / T_bit)` and `d` is that delay. Tested results on the hardware:
+The 985 ns was measured on 5 Dec 2026: at 41.667 MHz the DMA ran flat out at 570.3 kHz, 1.7535 µs per sample of which 0.768 µs is the SPI transfer. Above the formula the data are corrupted, the capture stalls, or the DMA stops following the PWM; no SPI clock goes above about 570 kHz.
 
-| `-K` (SPI clock) | `J` (automatic) | Max sample rate | Status |
+The ADC data also reaches the Pi late, which is a different number of bits at each SPI clock, so the 12-bit code is taken from the raw word with a decode shift `J`. Tested on this board on 5 Dec 2026 (`-M 1`, N = 2000, 1 kHz sine; each maximum passed 3 of 3 runs of 15 s with clean data and 0 overruns, and the chip-select rate on GPIO8 was checked with a Digilent AD2):
+
+| `-K` (SPI clock) | `J` that decodes | Max sample rate | Status |
 |---|---|---|---|
-| 6.25 to 9.6 MHz | 1 | 153.8 to 210.5 kHz | Works, but glitches appear earlier (not recommended) |
-| 10416667 (10.417 MHz) | 1 | 222.2 kHz | Works |
-| 12500000 (12.5 MHz, default) | 1 | 250.0 kHz | Recommended. Clean to 266.7 kHz on a DC input |
-| 13.9 and 15.6 MHz | none | n/a | Unstable decoding: sine sweeps failed at every rate (at 15.6 MHz ADC1 and ADC2 need different shifts). Do not use |
-| 17857143 (17.857 MHz) | 0 | 307.7 kHz | Verified to the cap, with the browser at 285.7 kHz |
-| 20833333 (20.833 MHz) | 0 | 333.3 kHz (formula) | Usable only to about 200 to 240 kHz |
-| 25 MHz | none | n/a | Not usable: sine sweeps failed at every rate with `-J 0` and `-J 1` |
-| 31.25 MHz | none | n/a | Stable but half-scale: the last data bit is lost, so only 11 bits remain. The server cannot decode this yet |
-| 41.667 MHz | none | n/a | Not usable: values flip between two levels |
+| 12500000 (12.5 MHz, default) | 1 | 266.7 kHz | Recommended |
+| 13888889 (13.889 MHz) | 1 | 285.7 kHz | Works |
+| 15625000 (15.625 MHz) | 1 | 307.7 kHz | Works |
+| 17857143 (17.857 MHz) | 1 (pass `-J 1`) | 333.3 kHz | Works; the automatic J (0) is wrong here |
+| 20833333 (20.833 MHz) | 1 (pass `-J 1`) | 363.6 kHz | Works; the automatic J (0) is wrong here |
+| 25000000 (25 MHz) | 1 | 400.0 kHz | Works |
+| 31.25 MHz | none | n/a | Not decodable: ADC2 glitches with every J |
+| 41666667 (41.667 MHz) | 0 | 500 kHz (formula) | Fastest. 400 kHz passed 3 of 3 with 0 overruns; at 500 kHz the data stay clean but runs had 1–2 overruns in 15 s; asked for 571.4 kHz the DMA runs at its own limit, about 570.8 kHz, clean in 3 of 3 |
 
-The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
+The ADC data delay can differ between sessions, so check the decode (a known sine, no glitches) before relying on a clock other than 12.5 MHz. The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
 
 ```bash
 sudo ./rpi_adc_stream_web -H -K 17857143 -Q 100000 340000 20000
