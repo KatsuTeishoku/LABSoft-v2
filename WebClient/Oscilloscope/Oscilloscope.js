@@ -83,11 +83,11 @@ syncScopeCanvasSize();
 
 const MAX_SAMPLE_COUNT = 2000;
 // One dual sample needs 32 SCLK plus a DMA/PWM overhead allowance (server default
-// -X 1250 ns).  Running at SPI/32 exactly leaves no time for the DMA chain and the
-// capture stalls, so the max is 1e9 / (32e9/f_sclk + overhead), e.g. 12.5 MHz -> ~281 kHz.
+// -X 985 ns, measured).  Running at SPI/32 exactly leaves no time for the DMA chain and the
+// capture stalls, so the max is 1e9 / (32e9/f_sclk + overhead), e.g. 12.5 MHz -> ~282 kHz.
 // The server reports the exact attainable value (PWM-quantized) and wins when smaller.
 const SPI_SAMPLE_RATE_DIVISOR = 32;
-const SPI_DMA_OVERHEAD_NS = 1250;
+const SPI_DMA_OVERHEAD_NS = 985;
 
 function maxSampleRateForSpiClockHz(spiClockHz) {
   if (!(spiClockHz > 0)) {
