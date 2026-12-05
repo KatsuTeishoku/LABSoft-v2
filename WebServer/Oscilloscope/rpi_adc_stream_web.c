@@ -25,8 +25,9 @@
 //   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it unless -Z.
 //   -Z       lock -R: ignore WebClient sample-rate changes (fixed-rate experiments)
 //   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 985)
-//   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: automatic from -K
-//            (1 up to 12.5 MHz, 0 for 16.5 .. 21.5 MHz); see adc_shift_for_clock()
+//   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: measured at start
+//            from 4 DMA blocks (-H; adc_shift_calibrate), else from -K (1 up to 35 MHz, 0 above;
+//            see adc_shift_for_clock())
 //   -Q <start> <stop> <step>  offline rate sweep (needs -H): captures -N samples (default 2000) x5 at
 //            each rate WITHOUT the hw-max clamp and prints glitches / bad frames / achieved rate.
 //            Feed a sine or DC (not a square wave).  e.g. -H -K 12500000 -Q 200000 300000 10000
@@ -120,17 +121,17 @@ static uint32_t adc_bit_shift = ADC_BIT_SHIFT_DEFAULT;
 static int adc_bit_shift_set;       /* -J given: do not pick the shift from the SPI clock */
 
 /*
- * Decode shift for an SPI clock.  The data lags by d (about 96 to 110 ns for the two ADCs) and
- * the number of whole bits it lags is k = round(d / T_bit), so J = 2 - k.  From the -Q sweeps:
- *   <= 12.5 MHz  : k = 1 (J = 1)            [10.4 MHz is the best centred, 12.5 MHz the weakest]
- *   13 .. 16 MHz : k flips between 1 and 2 (unstable, no good shift)
- *   17 .. 21 MHz : k = 2 (J = 0)            [17.857 MHz is the best centred]
- *   about 25 MHz : k flips between 2 and 3 (unstable)
- *   >= 31 MHz    : k >= 3, the last data bit spills into the next word (not decodable)
+ * Decode shift for an SPI clock, used when the start-up measurement (adc_shift_calibrate, -H only)
+ * cannot decide.  The data lags by a delay that differs between sessions, so this is only a fallback.
+ * Measured on this board on 5 Dec 2026 (-M 1, 1 kHz sine, 3 of 3 runs clean):
+ *   12.5 .. 25 MHz : J = 1   (12.5, 13.889, 15.625, 17.857, 20.833, 25 MHz)
+ *   31.25 MHz      : no J decodes ADC2
+ *   41.667 MHz     : J = 0
+ * Older -Q sweeps (before 5 Dec) found J = 0 at 17 .. 21 MHz, which was wrong on 5 Dec.
  */
 static uint32_t adc_shift_for_clock(uint32_t spi_hz)
 {
-    if (spi_hz >= 16500000u && spi_hz <= 21500000u)
+    if (spi_hz >= 35000000u)
         return(0u);
     return(ADC_BIT_SHIFT_DEFAULT);
 }
@@ -2310,6 +2311,86 @@ static void cpu_affinity_apply(void)
     printf("CPU affinity: %s (%s)\n", shown, cpu_affinity_arg ? "-A" : "default: off CPU 0, which takes the interrupts");
 }
 
+/*
+ * Measure the decode shift J at start-up (-H only, no -J).  With the right J each 16-bit half is
+ * code << J: the J lowest bits are always 0 and nothing is set above bit 11 + J.  So capture a few
+ * DMA blocks (the same path the stream uses) and find, per ADC, the lowest bit that is set in more
+ * than 1 % of the samples.  ADC noise toggles the code's LSB, so that bit is J.  A rare glitch stays
+ * under 1 %.  Falls back to the table when the input is flat (no bit toggles), the ADCs disagree, or
+ * bits are set above the 12-bit window (not decodable).
+ */
+#define CAL_BLOCKS      4
+#define CAL_NSAMP       2000
+#define CAL_RATE_HZ     100000u
+
+static void adc_shift_calibrate(void)
+{
+    uint32_t cnt[2][16] = {{0}};
+    uint32_t n = 0, thr, rate = CAL_RATE_HZ, table = adc_shift_for_clock(spi_freq_actual);
+    int ch, b, blk, lo[2] = {-1, -1}, above[2] = {0, 0}, i;
+
+    if (hw_max_sample_rate && rate > hw_max_sample_rate)
+        rate = hw_max_sample_rate;
+    pwm_apply_sample_rate(rate);
+    for (blk = 0; blk < CAL_BLOCKS; blk++)
+    {
+        if (!test_hw_dma_block(&vc_mem, CAL_NSAMP, NULL, NULL, NULL, NULL, NULL, NULL, NULL))
+            continue;
+        for (i = 2; i < CAL_NSAMP; i++)         /* skip the first samples, as the -Q sweep does */
+        {
+            uint32_t raw = rx_buff[i];
+            uint16_t h[2] = { (uint16_t)(raw >> 16), (uint16_t)(raw & 0xFFFFu) };
+
+            for (ch = 0; ch < 2; ch++)
+                for (b = 0; b < 16; b++)
+                    if (h[ch] & (1u << b))
+                        cnt[ch][b]++;
+            n++;
+        }
+    }
+    pwm_apply_sample_rate(sample_rate);
+    adc_bit_shift = table;
+    if (n == 0)
+    {
+        printf("ADC decode shift J=%u (from the SPI clock; the start-up capture timed out)\n", table);
+        return;
+    }
+    thr = n / 100u;
+    for (ch = 0; ch < 2; ch++)
+    {
+        for (b = 0; b < 16 && lo[ch] < 0; b++)
+            if (cnt[ch][b] > thr)
+                lo[ch] = b;
+        if (lo[ch] >= 0)
+            for (b = lo[ch] + 12; b < 16; b++)
+                if (cnt[ch][b] > thr)
+                    above[ch] = 1;
+    }
+    printf("ADC decode shift check: %u samples at %u Hz; lowest active bit ADC1 %d, ADC2 %d%s%s\n",
+           n, rate, lo[0], lo[1], (above[0] || above[1]) ? "; bits above the 12-bit window" : "",
+           (lo[0] < 0 || lo[1] < 0) ? " (-1 = flat input)" : "");
+    if (above[0] || above[1] || lo[0] > 2 || lo[1] > 2)
+    {
+        printf("ADC decode shift J=%u (from the SPI clock). Note: the data do not fit any J at this "
+               "clock; it may not be decodable.\n", table);
+        return;
+    }
+    if (lo[0] >= 0 && lo[1] >= 0 && lo[0] != lo[1])
+    {
+        printf("ADC decode shift J=%u (from the SPI clock). Note: ADC1 and ADC2 need different "
+               "shifts here (%d and %d); one J serves both.\n", table, lo[0], lo[1]);
+        return;
+    }
+    if (lo[0] < 0 && lo[1] < 0)
+    {
+        printf("ADC decode shift J=%u (from the SPI clock; both inputs flat, nothing to measure)\n", table);
+        return;
+    }
+    adc_bit_shift = (uint32_t)(lo[0] >= 0 ? lo[0] : lo[1]);
+    printf("ADC decode shift J=%u (measured at start%s)\n", adc_bit_shift,
+           adc_bit_shift == table ? "; the SPI-clock table agrees" : "; the SPI-clock table says otherwise");
+}
+
 int main(int argc, char *argv[])
 {
     int args=0, f;
@@ -2563,14 +2644,12 @@ int main(int argc, char *argv[])
     spi_freq_actual = (uint32_t)f;
     if (!adc_bit_shift_set)
         adc_bit_shift = adc_shift_for_clock(spi_freq_actual);
-    printf("ADC decode shift J=%u (%s)\n", adc_bit_shift,
-           adc_bit_shift_set ? "-J" : "auto from the SPI clock");
-    if (spi_freq_actual > 12600000u && spi_freq_actual < 16500000u)
-        fprintf(stderr, "Note: SPI %u Hz sits where the ADC data flips between 1 and 2 bits late; "
-                "expect glitches. Use <= 12.5 MHz or 17.857 MHz.\n", spi_freq_actual);
-    else if (spi_freq_actual > 21500000u)
-        fprintf(stderr, "Note: SPI %u Hz is above 21.5 MHz; the ADC data is 3+ bits late and cannot "
-                "be decoded with -J 0..2.\n", spi_freq_actual);
+    if (adc_bit_shift_set || !hw_dma)
+        printf("ADC decode shift J=%u (%s)\n", adc_bit_shift,
+               adc_bit_shift_set ? "-J" : "from the SPI clock; measured only with -H");
+    if (spi_freq_actual > 26000000u && spi_freq_actual < 35000000u)
+        fprintf(stderr, "Note: SPI %u Hz: 31.25 MHz was not decodable on this board (5 Dec 2026, ADC2 "
+                "glitches with every J). Tested clocks: 12.5 .. 25 MHz and 41.667 MHz.\n", spi_freq_actual);
     hw_max_sample_rate = hw_compute_max_rate(spi_freq_actual);
     printf("SPI core clock: %u Hz (theoretical max SCLK %u Hz)\n",
            spi_clock_hz, rpi_spi_theoretical_max_hz());
@@ -2589,6 +2668,8 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Note: -R %u clamped to hardware max %u Hz\n", req, sample_rate);
     }
     pwm_apply_sample_rate(sample_rate);
+    if (hw_dma && !adc_bit_shift_set)
+        adc_shift_calibrate();
     if (hw_dma || hw_pwm_hybrid || testmode)
         pwm_log_config(sample_rate);
     if (hw_dma && sample_rate >= LAB_TARGET_SAMPLE_RATE_HZ &&
