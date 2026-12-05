@@ -22,8 +22,8 @@
 //   -M 4  per-sample timing: DG4 (-P polled SPI) or DG4H (-H hardware SPI-DMA)
 //   Equations reference (LaTeX for PPT): docs/dg_gather_equations.md
 //   -K <Hz>  SPI clock (default 1 MHz; clamped 10 kHz .. theoretical max SCLK = SPI_core/2)
-//   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it unless -Z.
-//   -Z       lock -R: ignore WebClient sample-rate changes (fixed-rate experiments)
+//   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it (and -N) unless -Z.
+//   -Z       lock -R and -N: ignore WebClient rate and sample-count changes (fixed experiments)
 //   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 985)
 //   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: measured at start
 //            from 4 DMA blocks (-H; adc_shift_calibrate), else from -K (1 up to 35 MHz, 0 above;
@@ -407,7 +407,7 @@ int ws_target_fps = 15;
 int ws_target_fps_set;
 int sample_rate_set;
 uint32_t cli_sample_rate;       /* -R value (initial rate; locked against WebClient SET only with -Z) */
-int rate_locked;                /* -Z: ignore WebClient SET rate and keep -R fixed */
+int rate_locked;                /* -Z: ignore WebClient SET rate and count; keep -R and -N fixed */
 static uint32_t sweep_start, sweep_stop, sweep_step;   /* -Q: offline rate sweep (0 = off) */
 int ws_single;
 int ws_force_dma;
@@ -1504,7 +1504,12 @@ static void ws_apply_settings_now(uint32_t rate, uint32_t count, uint32_t flags,
                 fprintf(stderr, "SET rate %u applied (matches request)\n", applied);
         }
     }
-    if (count > 0)
+    if (count > 0 && from_client && rate_locked)
+    {
+        if (verbose)
+            fprintf(stderr, "SET count %u ignored (CLI -N %u locked by -Z)\n", count, sample_count);
+    }
+    else if (count > 0)
     {
         if (count != sample_count)
             count_changed = 1;
@@ -2493,7 +2498,7 @@ int main(int argc, char *argv[])
             case 'V':                   // -V: verbose mode (display hex data)
                 verbose = 1;
                 break;
-            case 'Z':                   // -Z: lock -R; ignore WebClient sample-rate changes
+            case 'Z':                   // -Z: lock -R and -N; ignore WebClient rate and count changes
                 rate_locked = 1;
                 break;
             case 'X':                   // -X <ns>: DMA overhead per sample used for the max rate
