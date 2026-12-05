@@ -3375,13 +3375,23 @@ typedef struct {
     uint32_t pwm_duty_cycle;
     uint32_t tx_word;
     volatile uint32_t usecs[2], states[2];
-    uint32_t rxd1[MAX_SAMPS], rxd2[MAX_SAMPS];
+    /* Both RX blocks back to back: block 1 at rxd[0], block 2 at rxd[N] (HW_RXD1 / HW_RXD2).
+     * Keep block 2 next to block 1: with a fixed rxd2[MAX_SAMPS] 64 KB away the DMA ran about
+     * 11 ns slower per sample at 41.667 MHz (566.9 vs 570.5 kHz with 571.4 kHz requested,
+     * 6 Dec 2026). Back to back it runs 570.0 kHz; the last 1.5 ns is not from block 2's
+     * position (rxd[2048], the old layout, measured the same) and is not explained yet. */
+    uint32_t rxd[2 * MAX_SAMPS];
     /* -P PWM hybrid (DMA-A pace only; SPI polled) */
     uint32_t pwm_val;
     uint32_t pace_vals[2];
     volatile uint32_t pace_flag;
     DMA_CB pace_cbs[4];
 } ADC_DMA_DATA;
+
+/* Samples per block the RX control blocks were last set up for (hw_dma_config_cbs). */
+static int hw_rx_split = MAX_SAMPS;
+#define HW_RXD1(dp)     ((dp)->rxd)
+#define HW_RXD2(dp)     ((dp)->rxd + hw_rx_split)
 
 _Static_assert(MAX_SAMPS * SAMP_SIZE <= 0xFFFF,
                "one RX block must fit the 16-bit TXFR_LEN of a DMA Lite channel");
@@ -3502,7 +3512,7 @@ void adc_pwm_hybrid_capture(MEM_MAP *mp, int nsamp)
         adc_pwm_hybrid_wait_tick(&dp->pace_flag, &last_pace, &pace_us);
 
         t_spi0 = dg_usec_now();
-        dp->rxd1[i] = adc_get_dual_sample(&adc1, &adc2);
+        HW_RXD1(dp)[i] = adc_get_dual_sample(&adc1, &adc2);
         t_spi1 = dg_usec_now();
         spi_us = t_spi1 - t_spi0;
         pack_us = 0;
@@ -3516,7 +3526,7 @@ void adc_pwm_hybrid_capture(MEM_MAP *mp, int nsamp)
             dg_paced_spi_max = spi_us;
 
         if (gather_mode == 1)
-            dg_mode1_store(i, spi_us, pack_us, pace_us, dp->rxd1[i]);
+            dg_mode1_store(i, spi_us, pack_us, pace_us, HW_RXD1(dp)[i]);
         else if (gather_mode == 4)
             dg_mode4_store(i, spi_us, pack_us, pace_us, last_pace, adc1, adc2);
     }
@@ -3556,6 +3566,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     ADC_DMA_DATA *dp = mp->virt;
     uint32_t block_len = (uint32_t)nsamp * 4u;
 
+    hw_rx_split = nsamp;
     dp->spi_samp_size = 4;
     dp->spi_cs = HW_SPI_CS_TA_DMA;
     dp->spi_cs_fifo_reset = HW_SPI_CS_FIFO_RST;
@@ -3576,7 +3587,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
 
     dp->cbs[1].ti = HW_SPI_RX_TI;
     dp->cbs[1].srce_ad = REG(spi_regs, SPI_FIFO);
-    dp->cbs[1].dest_ad = MEM(mp, dp->rxd1);
+    dp->cbs[1].dest_ad = MEM(mp, HW_RXD1(dp));
     dp->cbs[1].tfr_len = block_len;
     dp->cbs[1].stride = 0;
     dp->cbs[1].next_cb = CBS(2);
@@ -3600,7 +3611,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
 
     dp->cbs[4].ti = HW_SPI_RX_TI;
     dp->cbs[4].srce_ad = REG(spi_regs, SPI_FIFO);
-    dp->cbs[4].dest_ad = MEM(mp, dp->rxd2);
+    dp->cbs[4].dest_ad = MEM(mp, HW_RXD2(dp));
     dp->cbs[4].tfr_len = block_len;
     dp->cbs[4].stride = 0;
     dp->cbs[4].next_cb = CBS(5);
@@ -3717,7 +3728,7 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
 
         dg_mode1_iter_mark(i);
         t_spi0 = dg_usec_now();
-        dp->rxd1[i] = adc_get_dual_sample(&adc1, &adc2);
+        HW_RXD1(dp)[i] = adc_get_dual_sample(&adc1, &adc2);
         t_spi1 = dg_usec_now();
         spi_us = t_spi1 - t_spi0;
         pack_us = 0;
@@ -3743,7 +3754,7 @@ void adc_dma_capture_paced(MEM_MAP *mp, int nsamp)
             dg_paced_spi_max = spi_us;
 
         if (gather_mode == 1)
-            dg_mode1_store(i, spi_us, pack_us, sleep_us, dp->rxd1[i]);
+            dg_mode1_store(i, spi_us, pack_us, sleep_us, HW_RXD1(dp)[i]);
     }
 
     dp->usecs[0] = t0;
@@ -3795,8 +3806,8 @@ static int test_hw_dma_block(MEM_MAP *mp, int nsamp, uint32_t *batch_us, uint32_
         {
             uint32_t ready_us = dg_usec_now();
             uint32_t fill_start = dp->usecs[n];
-            const uint32_t *src = n ? (const uint32_t *)dp->rxd2 :
-                                    (const uint32_t *)dp->rxd1;
+            const uint32_t *src = n ? (const uint32_t *)HW_RXD2(dp) :
+                                    (const uint32_t *)HW_RXD1(dp);
             uint32_t bu = 0, fu = 0;
 
             hw_dma_copy_samples(rx_buff, src, nsamp);
@@ -3910,8 +3921,8 @@ static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
             uint32_t ready_us = dg_usec_now();
             uint32_t fill_start = dp->usecs[n];
             uint32_t proc_t0, proc_us, batch_us = 0;
-            const uint32_t *src = n ? (const uint32_t *)dp->rxd2 :
-                                    (const uint32_t *)dp->rxd1;
+            const uint32_t *src = n ? (const uint32_t *)HW_RXD2(dp) :
+                                    (const uint32_t *)HW_RXD1(dp);
 
             proc_t0 = dg_usec_now();
             hw_dma_copy_samples(rx_buff, src, nsamp);
@@ -4327,7 +4338,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
             uint32_t ready_us = dg_usec_now();
             uint32_t batch_us = hw_batch_t0 ? ready_us - hw_batch_t0 : 0;
             uint32_t proc_t0, proc_us;
-            const uint32_t *src = n ? (const uint32_t *)dp->rxd2 : (const uint32_t *)dp->rxd1;
+            const uint32_t *src = n ? (const uint32_t *)HW_RXD2(dp) : (const uint32_t *)HW_RXD1(dp);
             uint32_t batch_seq = dg_batch_seq + 1;
 
             samp_total += nsamp;
@@ -4510,7 +4521,7 @@ int adc_stream_ws_dma(MEM_MAP *mp, int nsamp)
 
     proc_t0 = dg_usec_now();
     samp_total += nsamp;
-    memcpy(rx_buff, (void *)dp->rxd1, nsamp * 4);
+    memcpy(rx_buff, (void *)HW_RXD1(dp), nsamp * 4);
     proc_us = dg_usec_now() - proc_t0;
     usec = dp->usecs[0];
     dp->states[0] = 0;
@@ -4563,7 +4574,7 @@ int adc_stream_ws_pwm_hybrid(MEM_MAP *mp, int nsamp)
 
     proc_t0 = dg_usec_now();
     samp_total += nsamp;
-    memcpy(rx_buff, (void *)dp->rxd1, nsamp * 4);
+    memcpy(rx_buff, (void *)HW_RXD1(dp), nsamp * 4);
     proc_us = dg_usec_now() - proc_t0;
     usec = dp->usecs[0];
     dp->states[0] = 0;
@@ -4610,7 +4621,7 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
         if (dp->states[n])
         {
             samp_total += nsamp;
-            hw_dma_copy_samples(rx_buff, n ? (const uint32_t *)dp->rxd2 : (const uint32_t *)dp->rxd1,
+            hw_dma_copy_samples(rx_buff, n ? (const uint32_t *)HW_RXD2(dp) : (const uint32_t *)HW_RXD1(dp),
                                 (int)nsamp);
             usec = dp->usecs[n];
             if (usec == 0)
