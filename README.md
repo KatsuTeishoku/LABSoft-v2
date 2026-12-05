@@ -259,6 +259,8 @@ The ADC data also reaches the Pi late, which is a different number of bits at ea
 | 31.25 MHz | none | n/a | Not decodable: ADC2 glitches with every J |
 | 41666667 (41.667 MHz) | 0 | 500 kHz (formula) | Fastest. 400 kHz passed 3 of 3 with 0 overruns; at 500 kHz the data stay clean but runs had 1–2 overruns in 15 s; asked for 571.4 kHz the DMA runs at its own limit, about 570.8 kHz, clean in 3 of 3 |
 
+With the oscilloscope page open and streaming (one tab over USB, server pinned off CPU 0, the default since 6 Dec 2026), the same maximums held 3 of 3 at every clock up to 25 MHz. At 41.667 MHz the page-connected maximum is 444.4 kHz: 500 kHz and 571.4 kHz passed 2 of 3, the failing run losing one or two buffers. Without pinning, the page cost one rate step at most clocks.
+
 The ADC data delay can differ between sessions, so check the decode (a known sine, no glitches) before relying on a clock other than 12.5 MHz. The server prints the chosen `J` at startup and warns for unstable or undecodable clocks. To measure a clock yourself:
 
 ```bash
