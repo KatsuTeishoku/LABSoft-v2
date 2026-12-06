@@ -35,6 +35,8 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
+//   -1       EXPERIMENT: one channel. 16-bit SPI transfers read ADC1 only (max rate from 16 clocks + -X).
+//            For measuring the one-channel maximum rate with -H -M 1; CH2 data are not valid.
 //   -b <2|3>  -H receive blocks the DMA cycles through (default 3). 3 gives the server two block times,
 //            not one, to collect a finished block before the DMA writes over it; -b 2 is the old ping-pong.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -241,6 +243,11 @@ static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAM
  * 41.667 MHz gives 500 kHz (571.4 kHz is above the limit, where the DMA no longer follows the PWM).
  * The earlier 1250 ns was set from runs that failed on server overruns, not on the ADC. */
 static uint32_t hw_overhead_ns = 985;
+/* -1: EXPERIMENT (6 Dec 2026), one channel. The -H DMA sends a 16-bit SPI transfer (DLEN 2) instead of 32: the
+ * first 16 clocks with MOSI high, which the NAND stage routes to ADC1, so only CH1 is read. Each sample still
+ * fills one 32-bit word (ADC1 in the upper half after the byte swap); the lower half is not ADC2 data. Used to
+ * measure the one-channel maximum rate (capture only, -M 1); the WebClient still shows a CH2 trace (ignore it). */
+static int one_channel;
 /* -b <2|3>: -H receive blocks. With 2 the server has one block time to collect a finished block before the
  * DMA writes over it; with 3 it has two. A/B on 6 Dec 2026 (41.667 MHz, 500 kHz, N 2000, page streaming,
  * runs alternating, two batches of 8 + 8): -b 2 passed 12 of 16 (5 blocks lost), -b 3 passed 16 of 16 with
@@ -765,7 +772,8 @@ static uint32_t hw_compute_max_rate(uint32_t spi_hz)
 
     if (spi_hz == 0)
         return(1);
-    period_ns = ((uint64_t)SPI_CLKS_PER_DUAL_SAMPLE * 1000000000ull) / spi_hz + hw_overhead_ns;
+    period_ns = ((uint64_t)(one_channel ? 16u : SPI_CLKS_PER_DUAL_SAMPLE) * 1000000000ull) / spi_hz
+                + hw_overhead_ns;
     raw = (uint32_t)(1000000000ull / period_ns);
     return(pwm_quantize_rate(raw, raw));
 }
@@ -2420,7 +2428,10 @@ int main(int argc, char *argv[])
         {
             switch (toupper(argv[args][1]))
             {
-            case 'B':                   // -B: show buffer info; -b <2|3>: -H DMA receive blocks
+            case '1':                   // -1: EXPERIMENT, one channel (16-bit SPI, ADC1 only; -H)
+                one_channel = 1;
+                break;
+            case 'B':                  // -B: show buffer info; -b <2|3>: -H DMA receive blocks
                 if (argv[args][1] == 'b')
                 {
                     if (args>=argc-1 || (atoi(argv[args+1]) != 2 && atoi(argv[args+1]) != 3))
@@ -2678,6 +2689,8 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Note: SPI %u Hz: 31.25 MHz was not decodable on this board (5 Dec 2026, ADC2 "
                 "glitches with every J). Tested clocks: 12.5 .. 25 MHz and 41.667 MHz.\n", spi_freq_actual);
     hw_max_sample_rate = hw_compute_max_rate(spi_freq_actual);
+    if (one_channel)
+        printf("EXPERIMENT -1: one channel, 16-bit SPI transfers (ADC1 only; CH2 data not valid)\n");
     printf("SPI core clock: %u Hz (theoretical max SCLK %u Hz)\n",
            spi_clock_hz, rpi_spi_theoretical_max_hz());
     if (spi_freq_actual != spi_freq_hz)
@@ -3647,7 +3660,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     hw_rx_n = single ? 2 : hw_rx_blocks;
     dp->usec3 = 0;
     dp->state3 = 0;
-    dp->spi_samp_size = 4;
+    dp->spi_samp_size = one_channel ? 2 : 4;   /* -1: 16 SCLK, ADC1 only */
     dp->spi_cs = HW_SPI_CS_TA_DMA;
     dp->spi_cs_fifo_reset = HW_SPI_CS_FIFO_RST;
     dp->tx_word = DUAL_ADC_DMA_TX;
