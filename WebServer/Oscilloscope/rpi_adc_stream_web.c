@@ -243,8 +243,9 @@ static uint32_t hw_max_sample_rate = DEFAULT_SPI_FREQ_HZ / SPI_CLKS_PER_DUAL_SAM
 static uint32_t hw_overhead_ns = 985;
 /* -b <2|3>: -H receive blocks. With 2 the server has one block time to collect a finished block before the
  * DMA writes over it; with 3 it has two. A/B on 6 Dec 2026 (41.667 MHz, 500 kHz, N 2000, page streaming,
- * runs alternating): -b 2 passed 6 of 8 (1 and 2 blocks lost), -b 3 passed 8 of 8 with 0 lost, the same
- * block time (4000 us) and clean data. Few runs, so not proven, but no cost seen beyond 64 KB. */
+ * runs alternating, two batches of 8 + 8): -b 2 passed 12 of 16 (5 blocks lost), -b 3 passed 16 of 16 with
+ * 0 lost, the same block time (4000 us) and clean data (Fisher p = 0.10 two-sided). One -b 3 run collected a
+ * block 6.8 ms late, which -b 2 would have lost. No cost seen beyond 64 KB. */
 static int hw_rx_blocks = 3;
 
 // SPI 0 pin definitions
