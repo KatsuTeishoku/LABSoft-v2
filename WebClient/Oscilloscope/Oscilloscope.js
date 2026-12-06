@@ -1759,6 +1759,62 @@ let lastIngestedFrameBytes = null;
 let lastTriggeredFrameBytes = null;
 let renderedFrameSequence = 0;
 
+// Trigger-stability recorder for the benchmark (off unless the URL has ?trigstat=<port>). Every frame the page
+// places for display is sent, twice a second, to a collector on this PC (http://127.0.0.1:<port>/trig) as Float32
+// records: [7777, frame no., ms since start, triggered 1/0, mode (0 None, 1 Normal, 2 Auto, 3 Single),
+// sub-sample offset, trigger marker position in the window (samples), sample period (ns), trigger level (V),
+// sample count, then that many CH1 samples (V) from the window's first whole sample]. With &trigmode=Normal the
+// page also selects that trigger mode at start.
+const trigStat = (function () {
+  const params = new URLSearchParams(window.location.search);
+  const port = parseInt(params.get("trigstat") || "0", 10);
+  return {
+    enabled: port > 0,
+    url: port > 0 ? "http://127.0.0.1:" + port + "/trig" : "",
+    mode: params.get("trigmode") || "",
+    parts: [],
+    count: 0,
+    t0: typeof performance !== "undefined" ? performance.now() : Date.now()
+  };
+})();
+const TRIGSTAT_MODES = { None: 0, Normal: 1, Auto: 2, Single: 3 };
+
+function trigStatRecord(mode, triggered, subSampleOffset, markerInWindow, levelVolts, count, ch1) {
+  const header = 10;
+  const rec = new Float32Array(header + count);
+  rec[0] = 7777;
+  rec[1] = ++trigStat.count;
+  rec[2] = (typeof performance !== "undefined" ? performance.now() : Date.now()) - trigStat.t0;
+  rec[3] = triggered ? 1 : 0;
+  rec[4] = mode in TRIGSTAT_MODES ? TRIGSTAT_MODES[mode] : -1;
+  rec[5] = subSampleOffset;
+  rec[6] = markerInWindow;
+  rec[7] = packetMetrics && packetMetrics.periodNs ? packetMetrics.periodNs : 0;
+  rec[8] = levelVolts;
+  rec[9] = count;
+  rec.set(ch1.subarray(0, count), header);
+  trigStat.parts.push(rec);
+}
+
+if (trigStat.enabled) {
+  setInterval(function () {
+    if (!trigStat.parts.length) {
+      return;
+    }
+    const body = new Blob(trigStat.parts, { type: "application/octet-stream" });
+    trigStat.parts = [];
+    fetch(trigStat.url, { method: "POST", mode: "no-cors", body: body }).catch(function () {});
+  }, 500);
+  if (trigStat.mode) {
+    setTimeout(function () {
+      if (triggerControls.mode && triggerControls.mode.value !== trigStat.mode) {
+        triggerControls.mode.value = trigStat.mode;
+        triggerControls.mode.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }, 1000);
+  }
+}
+
 const nextFrameBuffer = {
   ch1: new Float32Array(Math.max(2, maxDisplaySampleCount + 1)),
   ch2: new Float32Array(Math.max(2, maxDisplaySampleCount + 1)),
@@ -2421,6 +2477,9 @@ function ingestWebSocketFrame(arrayBuffer) {
   nextFrameBuffer.sequence += 1;
   nextFrameBuffer.ready = true;
   triggerState.hasDisplayedFrame = true;
+  if (trigStat.enabled) {
+    trigStatRecord(mode, triggered, subSampleOffset, triggerIndex - startIndexFloat, triggerLevel, copyCount, nextFrameBuffer.ch1);
+  }
   lastDecodeUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - decodeStart) * 1000;
   // The report to the server names the frame whose times these are.
   if (adctSeq > 0) {
