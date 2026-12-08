@@ -22,7 +22,8 @@
 //   -M 4  per-sample timing: DG4 (-P polled SPI) or DG4H (-H hardware SPI-DMA)
 //   Equations reference (LaTeX for PPT): docs/dg_gather_equations.md
 //   -K <Hz>  SPI clock (default 1 MHz; clamped 10 kHz .. theoretical max SCLK = SPI_core/2)
-//   -R <Hz>  initial rate; applied min(request, hw_max=SPI/32). WebClient SET overrides it (and -N) unless -Z.
+//   -R <Hz>  initial rate; applied min(request, hw_max), hw_max = 1e9 / (32 T_bit + -X ns) rounded down to a PWM
+//            rate (266.7 kHz at 12.5 MHz), then the PWM-paced rate is reported. WebClient SET overrides it (and -N) unless -Z.
 //   -Z       lock -R and -N: ignore WebClient rate and sample-count changes (fixed experiments)
 //   -X <ns>  DMA overhead per sample added to the 32-clock SPI frame for the max rate (default 985)
 //   -J <0|1|2>  MISO bit delay (right shift) used to decode ADC words. Default: measured at start
