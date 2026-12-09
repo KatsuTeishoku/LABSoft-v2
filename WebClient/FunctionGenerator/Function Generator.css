@@ -21,7 +21,7 @@ body {
     color: var(--ui-text);
     --fg-scale: var(--fg-ui-scale, 1.1);
     --fg-font-scale: 1.2;
-    --fg-wave-scale: 1.45;
+    --fg-wave-scale: 1.9;
 }
 
 .menu1 {
@@ -57,30 +57,31 @@ body {
 }
 
 .fg_main {
-    --fg-control-w-signal-col: 50%;
-    --fg-control-w-timing-col: 57.5%;
-    --fg-control-pad-y: calc(12px * var(--fg-scale));
-    --fg-control-pad-x: calc(10px * var(--fg-scale));
-    --fg-control-radius: calc(8px * var(--fg-scale));
+    --fg-control-w-signal-col: 72%;
+    --fg-control-w-timing-col: 82%;
+    --fg-control-pad-y: calc(14px * var(--fg-scale));
+    --fg-control-pad-x: calc(16px * var(--fg-scale));
+    --fg-control-radius: calc(12px * var(--fg-scale));
+    --fg-stack-gap: calc(14px * var(--fg-scale));
     --fg-control-min-h: max(
         calc(72px * var(--fg-scale)),
         calc(
             2 * var(--fg-control-pad-y)
             + (8px * var(--fg-scale))
             + (22px * var(--fg-scale) * var(--fg-wave-scale))
-            + (0.95rem * var(--fg-scale) * var(--fg-font-scale))
+            + (0.95rem * var(--fg-scale) * var(--fg-font-scale) * 1.3)
         )
     );
     --fg-wave-stack-h: calc(
         4 * var(--fg-control-min-h)
-        + 3 * calc(8px * var(--fg-scale))
+        + 3 * var(--fg-stack-gap)
     );
     grid-row: 3;
     display: grid;
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
-    gap: calc(10px * var(--fg-scale));
-    padding: calc(10px * var(--fg-scale));
+    gap: calc(18px * var(--fg-scale));
+    padding: calc(18px * var(--fg-scale)) calc(20px * var(--fg-scale)) calc(10px * var(--fg-scale));
     min-height: 0;
     overflow: hidden;
     align-items: stretch;
@@ -90,10 +91,10 @@ body {
     box-sizing: border-box;
     min-width: 0;
     min-height: 0;
-    padding: calc(10px * var(--fg-scale));
+    padding: calc(16px * var(--fg-scale));
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: calc(8px * var(--fg-scale));
+    border-radius: calc(14px * var(--fg-scale));
 }
 
 .fg_signal_panel {
@@ -123,7 +124,7 @@ body {
     flex: 0 0 auto;
     display: grid;
     grid-template-rows: repeat(4, var(--fg-control-min-h));
-    row-gap: calc(8px * var(--fg-scale));
+    row-gap: var(--fg-stack-gap);
     width: 100%;
     height: var(--fg-wave-stack-h);
 }
@@ -147,8 +148,8 @@ body {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-rows: repeat(4, var(--fg-control-min-h));
-    column-gap: calc(10px * var(--fg-scale));
-    row-gap: calc(8px * var(--fg-scale));
+    column-gap: calc(18px * var(--fg-scale));
+    row-gap: var(--fg-stack-gap);
     align-items: stretch;
 }
 
@@ -178,7 +179,8 @@ body {
     grid-column: 1 / -1;
     grid-row: 3;
     margin: 0;
-    padding: calc(4px * var(--fg-scale)) calc(6px * var(--fg-scale)) 0;
+    padding: calc(2px * var(--fg-scale)) calc(6px * var(--fg-scale)) calc(4px * var(--fg-scale));
+    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
     text-align: center;
 }
 
@@ -225,8 +227,8 @@ body {
     box-sizing: border-box;
     width: 100%;
     padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
-    font-weight: 500;
+    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 1.3);
+    font-weight: 600;
     text-align: center;
     color: var(--ui-btn-text);
     background-color: var(--ui-btn-bg);
@@ -239,7 +241,7 @@ body {
     justify-content: center;
     gap: calc(8px * var(--fg-scale));
     flex: 0 0 auto;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
 }
 
 .fg_wave_symbol {
@@ -262,6 +264,7 @@ body {
 
 .fg_wave_btn:hover {
     border-color: var(--ui-field-hover);
+    transform: translateY(-1px);
 }
 
 .fg_wave_btn.selected {
@@ -283,9 +286,9 @@ body {
     box-sizing: border-box;
     width: var(--fg-control-w-timing-col);
     margin: 0 auto;
-    bottom: calc(50% + var(--fg-control-min-h) / 2 + calc(4px * var(--fg-scale)));
-    font-size: calc(0.9rem * var(--fg-scale) * var(--fg-font-scale) * 1.5);
-    font-weight: 500;
+    bottom: calc(50% + var(--fg-control-min-h) / 2 + calc(10px * var(--fg-scale)));
+    font-size: calc(0.9rem * var(--fg-scale) * var(--fg-font-scale) * 1.8);
+    font-weight: 600;
     text-align: center;
     pointer-events: none;
 }
@@ -297,7 +300,7 @@ body {
     margin: 0;
     min-height: var(--fg-control-min-h);
     padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 2.25);
+    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 2.6);
     border-radius: var(--fg-control-radius);
     text-align: center;
 }
@@ -447,5 +450,27 @@ body {
 
     .fg_wave_btn {
         flex: 0 0 auto;
+    }
+
+    /* stacked layout: titles and labels sit in the flow so nothing overlaps */
+    .fg_panel_title_float {
+        position: static;
+        transform: none;
+        margin-bottom: calc(14px * var(--fg-scale));
+    }
+
+    .fg_signal_buttons {
+        height: auto;
+    }
+
+    .fg_timing_fields {
+        row-gap: calc(18px * var(--fg-scale));
+    }
+
+    .fg_col_frequency .fg_field_label,
+    .fg_col_period .fg_field_label {
+        position: static;
+        width: auto;
+        margin: 0 0 calc(8px * var(--fg-scale));
     }
 }
