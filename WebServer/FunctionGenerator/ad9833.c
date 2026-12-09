@@ -208,8 +208,9 @@ void ad9833_update(ad9833_t *d)
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
 #endif
-    /* v1 truncates (frequency * 2^28) / MCLK. */
-    uint32_t fw = (uint32_t)(d->freq_hz * TWO_POW_28 / d->mclk_hz);
+    /* Nearest step of MCLK / 2^28 (0.0931 Hz at 25 MHz). v1 truncates, which set 1 Hz to 0.931 Hz (-6.9 %);
+       rounding gives 1.024 Hz (+2.4 %) and halves the worst error at every frequency (A2, 10 Dec 2026). */
+    uint32_t fw = (uint32_t)(d->freq_hz * TWO_POW_28 / d->mclk_hz + 0.5);
     if (fw > 0x0FFFFFFF)
         fw = 0x0FFFFFFF;
     d->freq_actual = fw * d->mclk_hz / TWO_POW_28;
