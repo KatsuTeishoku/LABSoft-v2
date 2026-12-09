@@ -36,6 +36,10 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
+//   --rx-keep  -H, test only: do not clear the SPI RX FIFO on every sample (corrupts data when DMA channel B
+//            is late: byte-shifted words). --dma-prio <0-15>: AXI priority + panic priority of DMA A/B/C (default 0).
+//            --rx-nowait: SPI RX DMA does not wait for SDRAM write responses. Neither changed the 250 kHz sample
+//            loss (task 1d, 10 Dec 2026: 38-60 vs 47-58 and 39-74 vs 68-92 lost per 10 s); kept for re-tests.
 //   -b <2|3>  -H receive blocks the DMA cycles through (default 3). 3 gives the server two block times,
 //            not one, to collect a finished block before the DMA writes over it; -b 2 is the old ping-pong.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -91,7 +95,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.67"
+#define VERSION "0.68"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -217,7 +221,8 @@ static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
 #define HW_SPI_RX_TI    (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
 #define HW_SPI_RX_STA_TI (HW_SPI_RX_TI | DMA_TI_INTEN)
 #define HW_SPI_CS_TA_DMA    ((1u << 7) | (1u << 11) | (1u << 8) | ADC_CE_NUM)
-#define HW_SPI_CS_FIFO_RST  0x00000030u
+#define HW_SPI_CS_FIFO_RST  0x00000030u   /* TA=0, clear TX and RX FIFOs (default) */
+#define HW_SPI_CS_TX_RST    0x00000010u   /* TA=0, clear TX FIFO only (--rx-keep, test only) */
 
 // SPI clock frequency (runtime via -K; init_spi sets spi_freq_actual)
 #define SPI_CLKS_PER_DUAL_SAMPLE  32u   /* 4 bytes = 32 SCLK edges per dual sample */
@@ -248,6 +253,16 @@ static uint32_t hw_overhead_ns = 985;
  * 0 lost, the same block time (4000 us) and clean data (Fisher p = 0.10 two-sided). One -b 3 run collected a
  * block 6.8 ms late, which -b 2 would have lost. No cost seen beyond 64 KB. */
 static int hw_rx_blocks = 3;
+/* CB8 clears the SPI RX FIFO on every PWM tick (default). DMA channel B then has only (sample period - 32 SCLK)
+ * to collect each word (about 1.3 us at 250 kHz / 12.5 MHz); when it is later than that the word is wiped and one
+ * sample is lost, though CS stays on time (task 1d, 10 Dec 2026). --rx-keep (test only) clears TX only: no word is
+ * wiped, but a late channel B then reads one word too many (a partial word) and every later word is byte-shifted,
+ * so the per-sample clear stays: it re-aligns the bytes on every sample. */
+static int hw_rx_fifo_clear = 1;
+/* --dma-prio <0-15>: AXI priority and panic priority of DMA channels A, B, C (DMA CS bits 16-23; default 0). */
+static uint32_t hw_dma_prio = 0;
+/* --rx-nowait (test): SPI RX CBs do not wait for each SDRAM write response (no DMA_WAIT_RESP). */
+static int hw_rx_nowait = 0;
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -2417,6 +2432,21 @@ int main(int argc, char *argv[])
     printf("RPi ADC streamer v" VERSION "\n");
     while (argc > ++args)               // Process command-line args
     {
+        if (strcmp(argv[args], "--rx-keep") == 0)    // --rx-keep: no per-sample RX FIFO clear (test only)
+        {
+            hw_rx_fifo_clear = 0;
+            continue;
+        }
+        if (strcmp(argv[args], "--rx-nowait") == 0)
+        {
+            hw_rx_nowait = 1;
+            continue;
+        }
+        if (strcmp(argv[args], "--dma-prio") == 0 && args < argc - 1)   // --dma-prio <0-15>
+        {
+            hw_dma_prio = (uint32_t)atoi(argv[++args]) & 15u;
+            continue;
+        }
         if (argv[args][0] == '-')
         {
             switch (toupper(argv[args][1]))
@@ -2700,6 +2730,11 @@ int main(int argc, char *argv[])
         adc_shift_calibrate();
     if (hw_dma || hw_pwm_hybrid || testmode)
         pwm_log_config(sample_rate);
+    if (hw_dma)
+        printf("SPI RX FIFO: %s; DMA priority %u\n", hw_rx_fifo_clear ? "cleared every sample"
+                                                      : "kept between samples (--rx-keep, test only)", hw_dma_prio);
+    if (hw_dma && hw_rx_nowait)
+        printf("SPI RX DMA: no write-response wait (--rx-nowait)\n");
     if (hw_dma && sample_rate >= LAB_TARGET_SAMPLE_RATE_HZ &&
         spi_freq_actual < (LAB_TARGET_SAMPLE_RATE_HZ * SPI_CLKS_PER_DUAL_SAMPLE))
         fprintf(stderr, "Note: -R %u needs SPI >= %u Hz for -H; raise -K (max %u Hz)\n",
@@ -3650,7 +3685,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     dp->state3 = 0;
     dp->spi_samp_size = 4;
     dp->spi_cs = HW_SPI_CS_TA_DMA;
-    dp->spi_cs_fifo_reset = HW_SPI_CS_FIFO_RST;
+    dp->spi_cs_fifo_reset = hw_rx_fifo_clear ? HW_SPI_CS_FIFO_RST : HW_SPI_CS_TX_RST;
     dp->tx_word = DUAL_ADC_DMA_TX;
     hw_dma_update_pwm_duty(mp);
     dp->usecs[0] = 0;
@@ -3666,7 +3701,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     dp->cbs[0].next_cb = CBS(1);
     dp->cbs[0].debug = 0;
 
-    dp->cbs[1].ti = HW_SPI_RX_TI;
+    dp->cbs[1].ti = hw_rx_nowait ? (HW_SPI_RX_TI & ~DMA_WAIT_RESP) : HW_SPI_RX_TI;
     dp->cbs[1].srce_ad = REG(spi_regs, SPI_FIFO);
     dp->cbs[1].dest_ad = MEM(mp, HW_RXD1(dp));
     dp->cbs[1].tfr_len = block_len;
@@ -3690,7 +3725,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     dp->cbs[3].next_cb = CBS(4);
     dp->cbs[3].debug = 0;
 
-    dp->cbs[4].ti = HW_SPI_RX_TI;
+    dp->cbs[4].ti = hw_rx_nowait ? (HW_SPI_RX_TI & ~DMA_WAIT_RESP) : HW_SPI_RX_TI;
     dp->cbs[4].srce_ad = REG(spi_regs, SPI_FIFO);
     dp->cbs[4].dest_ad = MEM(mp, HW_RXD2(dp));
     dp->cbs[4].tfr_len = block_len;
@@ -3715,7 +3750,7 @@ static void hw_dma_config_cbs(MEM_MAP *mp, int nsamp, int single)
     dp->cbs[11].next_cb = CBS(12);
     dp->cbs[11].debug = 0;
 
-    dp->cbs[12].ti = HW_SPI_RX_TI;
+    dp->cbs[12].ti = hw_rx_nowait ? (HW_SPI_RX_TI & ~DMA_WAIT_RESP) : HW_SPI_RX_TI;
     dp->cbs[12].srce_ad = REG(spi_regs, SPI_FIFO);
     dp->cbs[12].dest_ad = MEM(mp, HW_RXD(dp, 2));
     dp->cbs[12].tfr_len = block_len;
@@ -3964,9 +3999,9 @@ void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
     dg_hw_last_usec_start = 0;
     dg1_log_restart();
 
-    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], 0);
-    start_dma(mp, DMA_CHAN_B, &dp->cbs[0], 0);
-    start_dma(mp, DMA_CHAN_A, &dp->cbs[7], 0);
+    start_dma(mp, DMA_CHAN_C, &dp->cbs[6], (hw_dma_prio << 16) | (hw_dma_prio << 20));
+    start_dma(mp, DMA_CHAN_B, &dp->cbs[0], (hw_dma_prio << 16) | (hw_dma_prio << 20));
+    start_dma(mp, DMA_CHAN_A, &dp->cbs[7], (hw_dma_prio << 16) | (hw_dma_prio << 20));
     hw_dma_channels_live = 1;
 
     if (verbose)
