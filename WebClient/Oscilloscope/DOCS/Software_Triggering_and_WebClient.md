@@ -87,7 +87,7 @@ flowchart LR
   - `stream_webClient_wasm.go`: creates WebSocket and forwards incoming `ArrayBuffer` to `ingestWebSocketFrame` (`onmessage` handler). See [stream_webClient_wasm.go](stream_webClient_wasm.go).
   - `Oscilloscope.js`:
     - `ingestWebSocketFrame(arrayBuffer)`: DataView parsing, computes `searchCount` / `renderCount`, calls trigger search and fills `nextFrameBuffer`.
-    - `findTriggerIndexFromPacket(frameView, count, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig)`: packet scan with arming, hysteresis, interpolation, holdoff and Auto/Normal logic.
+    - `findTriggerIndexFromPacket(frameView, sourceLength, acceptStart, acceptEnd, mode, slope, thresholdVolts, hysteresisVolts, sourceConfig)`: packet scan with arming, hysteresis, interpolation, holdoff and Auto/Normal logic (`Oscilloscope.js:2241`).
     - `interpolateTriggerIndex(previousSample, currentSample, thresholdVolts, previousIndex, currentIndex)`: compute fractional index.
     - `renderFrameBuffer(frame)`: convert per-sample volts to display Y via `voltsToY()` and write into `WebglPlot` lines.
     - `nextFrameBuffer`: single-element bucket: pre-allocated Float32Arrays minimize GC and reduce stutter.
@@ -98,7 +98,7 @@ flowchart LR
   - Minimize per-sample function calls in the hot loop. Inline simple math where possible and avoid object creation. The current code converts adc→volts and then applies `toDisplayedVolts` during the packet scan; grouping arithmetic helps.
 
 - Tuning parameters (defaults in code):
-  - `displaySampleCount` = 500 (visible samples)
+  - visible samples = `computeDisplaySampleCount(N)` = `floor(N * 0.7)` (1400 when N = 2000) (`Oscilloscope.js:250–255`). The old name `displaySampleCount` is gone. `getDisplayRenderCount` (`:554`) currently returns its argument unchanged.
   - `acquisitionSampleCount` = 2000 (acquired per frame)
   - `triggerConfig.hysteresisVolts` = 0.02 V
   - `triggerConfig.holdoffSamples` = 12
@@ -112,7 +112,7 @@ flowchart LR
 **Quick code pointers**
 - Trigger search and ingestion: [Oscilloscope.js](Oscilloscope.js)
 - WASM forwarding: [stream_webClient_wasm.go](stream_webClient_wasm.go)
-- WebSocket default URL: defined in `stream_webClient_wasm.go` fallback to `ws://lab2pi0host.local:8080/ws` and can be overridden by `window.LABSOFT_WS_URL`.
+- WebSocket default URL: `labsoft-pi.js` tries `lab2pi4.local` first, then the last host that answered, then `lab2pi0host.local`. Force an address with `?pi=<pi-address>` in the page URL. (The WASM client `stream_webClient_wasm.go` still falls back to `lab2pi0host`.)
 
 ---
 

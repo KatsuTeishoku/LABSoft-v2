@@ -1,6 +1,6 @@
 # Function Generator WebServer
 
-C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `WebClient/FunctionGenerator/FunctionGenerator.js` (no local waveform preview; controls only).
+C WebSocket backend for the Lab in a Box function generator on a Raspberry Pi. Same arrangement as the oscilloscope server: libwebsockets inside one C program. Go is not part of this server. The browser page is `WebClient/FunctionGenerator/FunctionGenerator.js` (no local waveform preview; controls only). Oscilloscope page: `WebClient/Oscilloscope/Oscilloscope.html`.
 
 ```
 Browser (Function Generator.html)  subprotocol "fg"
@@ -141,6 +141,6 @@ Connect the function generator terminal J2 to the AD2 oscilloscope, Channel 1:
 
 The AD2 scope input accepts ±25 V, and this output stage runs from ±12 V, so that connection is within its range. Start with the amplitude knob low and the offset knob near the middle, or the trace sits off screen. In WaveForms use DC coupling, about 1 V/div and 500 µs/div, then Run a 1 kHz sine. Square, triangle, and Stop (a flat line) follow.
 
-## Not verified on hardware yet
+## Hardware check (6 Dec 2026)
 
-The tuning words, control bits and the protocol were checked in simulation only.
+Tuning words, control bits and the protocol were first checked in simulation. On 6 Dec 2026 the same AD9833 board was measured for v1 and v2 with an Analog Discovery 2: same frequency word, Vpp agrees, command-to-chip median **12.4 ms (v1) against 2.9 ms (v2)**.
