@@ -62,11 +62,7 @@ python -m http.server 8000
 - Oscilloscope: <http://localhost:8000/WebClient/Oscilloscope/Oscilloscope.html> (add `?pi=<host-or-ip>` to pick the Pi, for example `?pi=192.168.43.98`)
 - Function generator: <http://localhost:8000/WebClient/FunctionGenerator/Function%20Generator.html>
 
-By default the client connects to `ws://lab2pi0host.local:8080/ws`. To use a different address, set it before the scripts load:
-
-```html
-<script>window.LABSOFT_WS_URL = "ws://<pi-address>:8080/ws";</script>
-```
+By default `WebClient/Shared/labsoft-pi.js` tries `lab2pi4.local` first, then the last host that answered, then `lab2pi0host.local`. To force an address, open the page with `?pi=<pi-address>`, for example `Oscilloscope.html?pi=169.254.139.244`. (The page sets `window.LABSOFT_WS_URL` itself once it has found the Pi, so setting it by hand does not work.)
 
 (`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The page sets `LABSOFT_DEFER_FG_CONNECT` so the socket opens only after `labsoft-pi.js` resolves the Pi, then calls `LABSOFT_fgConnect()`. On disconnect or tab focus, the client retries with backoff. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
 
@@ -97,13 +93,13 @@ To check the server without a browser, run the native Go client (PowerShell show
 
 ```powershell
 cd WebClient/Oscilloscope
-$env:LABSOFT_WS_URL = "ws://lab2pi0host.local:8080/ws"
+$env:LABSOFT_WS_URL = "ws://lab2pi4.local:8080/ws"
 go run stream_webClient.go
 ```
 
 ## WebServer
 
-C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using DMA and streams the data over WebSocket with libwebsockets. See [`WebServer/Oscilloscope/readme.md`](WebServer/Oscilloscope/readme.md) for the data format and RNDIS (USB network) setup, and [`WebServer/Oscilloscope/docs/`](WebServer/Oscilloscope/docs) for measurement notes.
+C server for the Raspberry Pi Zero 2W. It samples an **ADS7883** SPI ADC using DMA and streams the data over WebSocket with libwebsockets. See [`WebServer/Oscilloscope/readme.md`](WebServer/Oscilloscope/readme.md) for the data format and the USB gadget setup (headed "RNDIS" in that file; the Pi now uses an **NCM** gadget), and [`WebServer/Oscilloscope/docs/`](WebServer/Oscilloscope/docs) for measurement notes. (STATUS still prints `rndis_*` byte counters; the gadget is NCM.)
 
 The server also drives the oscilloscope front end: the AC/DC relay and the DG409 gain step of each channel, set from the AC Coupling button and Scaling select in the browser. Pins, gain steps, the control frame and calibration are in [`WebServer/Oscilloscope/docs/Oscilloscope_Hardware.md`](WebServer/Oscilloscope/docs/Oscilloscope_Hardware.md).
 
@@ -197,7 +193,7 @@ sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000
 |---|---|---|
 | `-W` | | WebSocket streaming for the WebClient |
 | `-H` | | Hardware DMA capture of both ADCs |
-| `-K` | `12500000` | SPI clock 12.5 MHz (default, safe up to 250 kHz) |
+| `-K` | `12500000` | SPI clock 12.5 MHz (documented run / `start-labsoft.sh`; CLI `-K` default if omitted is 1 MHz). Safe up to **266.7 kHz** |
 | `-N` | `2000` | Samples per block |
 | `-R` | `200000` | Initial sample rate (200 kHz); the browser can change it |
 
@@ -207,10 +203,10 @@ A healthy start prints:
 CPU affinity: 1,2,3 (default: off CPU 0, which takes the interrupts)
 ADC decode shift check: 7992 samples at 100000 Hz; lowest active bit ADC1 1, ADC2 1
 ADC decode shift J=1 (measured at start; the SPI-clock table agrees)
-SPI clock: 12500000 Hz (hw max dual-sample rate 250000 Hz)
-Capture mode: hardware-DMA (-H demo) | ring=4 | trailer=ADCT | status=ACK
-WebSocket server on port 8080 (subprotocol adc-stream)
-Hardware max sample rate: 250000 Hz (dual ADS7883 @ 12500000 Hz SPI, 32 clocks/sample)
+SPI clock: 12500000 Hz (hw max dual-sample rate 266666 Hz)
+Capture mode: hardware-DMA (-H demo) | ring=4 | rx_blocks=3 | trailer=ADCT | status=ACK
+WebSocket server on port 8080 (subprotocols adc-stream, fg)
+Hardware max sample rate: 266666 Hz (dual ADS7883 @ 12500000 Hz SPI, 32 clocks/sample)
 ```
 
 **Open the oscilloscope on the PC**
@@ -225,7 +221,7 @@ Open <http://localhost:8000/WebClient/Oscilloscope/Oscilloscope.html>. Set the *
 **Other checks**
 
 - No browser (offline capture, prints decoded values): `sudo ./rpi_adc_stream_web -N 100 -R 20000 -H -K 12500000 -V`
-- Faster option: `-K 17857143` (17.857 MHz, up to 307.7 kHz). Set the browser dropdown to 17.857 MHz as well.
+- Faster option: `-K 17857143` (17.857 MHz, up to **333.3 kHz**). Set the browser dropdown to 17.857 MHz as well.
 - Power check after a capture: `vcgencmd get_throttled` should print `throttled=0x0`.
 - Stop the server with `Ctrl+C`.
 
@@ -259,7 +255,7 @@ The ADC data also reaches the Pi late, which is a different number of bits at ea
 | 20833333 (20.833 MHz) | 1 | 363.6 kHz | Works |
 | 25000000 (25 MHz) | 1 | 400.0 kHz | Works |
 | 31.25 MHz | none | n/a | Not decodable: ADC2 glitches with every J |
-| 41666667 (41.667 MHz) | 0 | 500 kHz (formula) | Fastest. 400 kHz passed 3 of 3 with 0 overruns; at 500 kHz the data stay clean but runs had 1–2 overruns in 15 s; asked for 571.4 kHz the DMA runs at its own limit, about 570.8 kHz, clean in 3 of 3 |
+| 41666667 (41.667 MHz) | 0 | 500 kHz (formula) | Fastest. 400 kHz passed 3 of 3 with 0 overruns; at 500 kHz the data stay clean; with the page, the server pinned off CPU 0 and `-b 3` (the defaults since 6 Dec) it passed 16 of 16 runs; asked for 571.4 kHz the DMA runs at its own limit, about 570.8 kHz, clean in 3 of 3 |
 
 With the oscilloscope page open and streaming (one tab over USB, server pinned off CPU 0, the default since 6 Dec 2026), the same maximums held 3 of 3 at every clock up to 25 MHz. At 41.667 MHz the page-connected maximum is 444.4 kHz: 500 kHz and 571.4 kHz passed 2 of 3, the failing run losing one or two buffers. Without pinning, the page cost one rate step at most clocks.
 

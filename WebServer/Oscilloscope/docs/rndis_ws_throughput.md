@@ -1,6 +1,8 @@
 # USB-Ethernet RNDIS & WebSocket Throughput
 
-Reference: `rpi_adc_stream_web.c` v0.62, LABSoft WebClient (`Oscilloscope.js`).
+> Note: Live gadget is **NCM**. C STATUS fields are still named `rndis_tx_bps` / `rndis_rx_bps` (`rpi_adc_stream_web.c:368–369`); do not claim those symbols were renamed. Equations below keep `B_{\mathrm{RNDIS},*}` as the USB-gadget byte counters on `usb0`.
+
+Reference: `rpi_adc_stream_web.c` v0.67, LABSoft WebClient (`Oscilloscope.js`).
 
 ---
 
