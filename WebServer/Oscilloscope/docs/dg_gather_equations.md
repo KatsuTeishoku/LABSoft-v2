@@ -1,17 +1,19 @@
+> Note: the blocks below that write `f_SPI/32` give the **ceiling**, not the working maximum. The working maximum in v0.67 is `PWM(1/(32 T_bit + 985 ns))`, 266.7 kHz at 12.5 MHz.
+
 # Data Gather Mode 1 (-M 1) — Equations for PowerPoint
 
 Copy each LaTeX block into **Insert → Equation** (Alt+=) in Microsoft PowerPoint.
 
-Reference: `rpi_adc_stream_web.c` v0.57, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG4H** (`-H`, `-M 4`), **DG1H** (`-H`), **DG2/DG3** (DG2/DG3 include `-H` dma_a/b/c on batch rows).
+Reference: `rpi_adc_stream_web.c` v**0.67**, record types **DG1**, **DG4** (`-P`, `-M 4`), **DG4H** (`-H`, `-M 4`), **DG1H** (`-H`), **DG2/DG3** (DG2/DG3 include `-H` dma_a/b/c on batch rows).
 
-**High-rate `-H` target:** `f_SPI = 12.5` MHz, `R_s = 200` kHz (`-K 12500000 -H -R 200000`). Then `R_max = 390625` Hz.
+**High-rate `-H` target:** `f_SPI = 12.5` MHz, `R_s = 200` kHz (`-K 12500000 -H -R 200000`). Working `R_max` at 12.5 MHz is **266.7 kHz** (`1e9/(32 T_bit + 985 ns)`, PWM `4e6/15`). `390625` Hz is f_SPI/32, the SPI-bits-only **ceiling**, not a sustained rate.
 
 ---
 
 ## 1. System constants
 
 ```latex
-f_{\mathrm{PWM}} = 1 \times 10^{6}\ \mathrm{Hz}
+f_{\mathrm{PWM}} = 1 \times 10^{6}\ \mathrm{Hz}\ \text{(auto-doubled to } 2 \times 10^{6}\ \text{ when the range would be below 16)}
 ```
 
 ```latex
@@ -27,8 +29,8 @@ V_{\mathrm{ref}} = 5.0\ \mathrm{V}
 ```
 
 ```latex
-R_{\mathrm{max}} = \frac{f_{\mathrm{SPI}}}{N_{\mathrm{clk}}}
-\quad\text{(e.g. } 12.5\ \mathrm{MHz} \Rightarrow 390{,}625\ \mathrm{Hz}\text{; target } 200\ \mathrm{kHz}\text{)}
+R_{\mathrm{max}} = \mathrm{PWM}\bigl(1/(32 T_{\mathrm{bit}} + 985\,\mathrm{ns})\bigr)
+\quad\text{(e.g. } 12.5\ \mathrm{MHz} \Rightarrow 266{,}667\ \mathrm{Hz}\text{; } f_{\mathrm{SPI}}/32 = 390{,}625\ \mathrm{Hz}\text{ is ceiling only; target } 200\ \mathrm{kHz}\text{)}
 ```
 
 ---
@@ -475,7 +477,7 @@ Test: `adc_stream_metrics_client.html` + `-M 3 -E ws.csv`. Filter: `grep '^DG3W,
 ```latex
 \begin{aligned}
 f_{\mathrm{PWM}} &= 10^{6}\ \mathrm{Hz}, \quad N_{\mathrm{clk}} = 32 \\[4pt]
-R_{\mathrm{max}} &= f_{\mathrm{SPI}}/N_{\mathrm{clk}} \\[4pt]
+R_{\mathrm{max}} &= \mathrm{PWM}\bigl(1/(32\,T_{\mathrm{bit}} + 985\,\mathrm{ns})\bigr) \\[4pt]
 T_{\mathrm{theory}} &= 10^{6}/R_s\ \mu\mathrm{s} \\[4pt]
 t_{\mathrm{period}} &= t_{\mathrm{pace}} + t_{\mathrm{spi}} + t_{\mathrm{pack}} \quad \text{(DG1/DG4)} \\[4pt]
 t_{\mathrm{DMA,A}} &= t_{\mathrm{pace}} \quad \text{(DG4, } -P \text{)} \\[4pt]

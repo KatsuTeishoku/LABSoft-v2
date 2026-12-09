@@ -1,4 +1,14 @@
-# Raspberry Pi ADC Streaming System
+# LABSoft-v2 oscilloscope (current)
+
+- Binary: `rpi_adc_stream_web.c` VERSION **0.67**. Dual **ADS7883**, ADCS frames, WebSocket `:8080/ws`, subprotocols `adc-stream` and `fg`.
+- USB gadget: **NCM** (not RNDIS). STATUS still names `rndis_tx_bps` / `rndis_rx_bps`.
+- Default run: `-W -H -K 12500000 -N 2000 -R 200000`. CLI `-K` if omitted is 1 MHz; `start-labsoft.sh` passes 12.5 MHz.
+- 12.5 MHz paced max **266.7 kHz**. J measured at `-H` start; fallback J = 0 if SPI ≥ 35 MHz. `-X` default **985 ns**. `-b` default **3**. Host `lab2pi4.local`.
+- Page: `WebClient/Oscilloscope/Oscilloscope.html`.
+
+---
+
+# Raspberry Pi ADC Streaming System (iosoft leftover — history)
 
 This project implements a complete ADC streaming system for Raspberry Pi, consisting of:
 
@@ -101,6 +111,8 @@ The WebSocket server streams data in JSON format with the following fields:
 | buff_used | Total buffer usage in bytes |
 
 ## RNDIS Gadget Setup
+
+The Pi now uses a CDC-NCM gadget instead (the STATUS counters are still named `rndis_*`). The RNDIS steps below are kept as history.
 
 To use the RNDIS gadget for network connectivity:
 

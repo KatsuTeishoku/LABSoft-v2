@@ -1,6 +1,8 @@
+> Note: `-H` now uses **3** receive blocks by default (`-b 3`). The steps below were written for two blocks (ping-pong, `rxd1`/`rxd2`); block 3 works the same way. The pass criteria have not been re-checked with `-b 3`. `-H` decode is the normal waveform path.
+
 # `-H` Hardware DMA Verification Test Plan
 
-Verify **DMA channel A (PWM)**, **B (SPI RX ping-pong)**, and **C (SPI TX)** on the `-H` path
+Verify **DMA channel A (PWM)**, **B (SPI RX, default 3 blocks)**, and **C (SPI TX)** on the `-H` path
 before trusting waveform or thesis numbers. Reference layout matches iosoft / LABSoft-style
 3-DMA oscilloscope capture in `adc_dma_init()` (`rpi_adc_stream_web.c`).
 
