@@ -1091,13 +1091,26 @@ function readAdctSeqFromFrame(frameView, byteLength) {
   return frameView.getUint32(trailerOff + 4, false);
 }
 
-function reportClientMetrics(decodeUs, renderUs, seq) {
+/* The WebGL draw time goes in the decode field (the control frame has no spare field and the Go
+ * module stays as it is): bit 31 set, bits 0-15 = decode us, bits 16-30 = draw us. Servers from
+ * v0.72 read it into DG3W client_draw_us. The draw time is the CPU time of wglp.update(); with
+ * ?drawsync=1 the page also waits for the GPU (gl.finish), which slows drawing, so use it only for
+ * a measurement run. */
+const DRAW_SYNC = new URLSearchParams(window.location.search).get("drawsync") === "1";
+
+function packDecodeAndDraw(decodeUs, drawUs) {
+  const dec = Math.min(0xffff, Math.max(0, Math.round(decodeUs)));
+  const drw = Math.min(0x7fff, Math.max(0, Math.round(drawUs)));
+  return (0x80000000 | (drw << 16) | dec) >>> 0;
+}
+
+function reportClientMetrics(decodeUs, renderUs, seq, drawUs) {
   if (typeof window.LABSOFT_sendMetrics !== "function") {
     return;
   }
   try {
     window.LABSOFT_sendMetrics(
-      Math.max(0, Math.round(decodeUs)),
+      packDecodeAndDraw(decodeUs, drawUs),
       Math.max(0, Math.round(renderUs)),
       Math.max(0, Math.round(seq))
     );
@@ -4016,6 +4029,8 @@ if (typeof ResizeObserver !== "undefined" && (plotArea || canvas)) {
   resizeObserver.observe(plotArea || canvas);
 }
 
+let newFrameDrawn = false;
+
 function newFrame() {
   tickDisplayWindowAnimation();
   // Safety net: if the box size changed without firing a resize/observer event
@@ -4028,11 +4043,20 @@ function newFrame() {
     nextFrameBuffer.ready = false;
     lastRenderUs = ((typeof performance !== "undefined" ? performance.now() : Date.now()) - renderStart) * 1000;
     recordDisplayFps();
-    reportClientMetrics(lastDecodeUs, lastRenderUs, lastMetricsSeq);
+    newFrameDrawn = true;
     acquisitionInfoStale = true;
   }
   flushFrameUi();
+  const drawStart = performance.now();
   wglp.update();
+  if (DRAW_SYNC && wglp.webgl) {
+    wglp.webgl.finish();
+  }
+  if (newFrameDrawn) {
+    // Report after the draw so the report carries this frame's draw time.
+    newFrameDrawn = false;
+    reportClientMetrics(lastDecodeUs, lastRenderUs, lastMetricsSeq, (performance.now() - drawStart) * 1000);
+  }
   requestAnimationFrame(newFrame);
 }
 requestAnimationFrame(newFrame);
