@@ -55,9 +55,11 @@
 //            instead of every 10 us, and runs the capture thread at real-time priority 10 (SCHED_FIFO) so a finished
 //            block is collected before the WebSocket thread or other programs run; a slow page then loses frames
 //            (drops), not blocks (overruns). --no-rt keeps the normal priority.
-//            Overload guard (v0.74): if the capture thread takes >= 80 % of the CPU or loses >= 5 % of blocks for
-//            1 s, real-time priority is dropped until the next rate/N change, so ssh and the rest of the Pi still
-//            run (a one-CPU Pi at 250 kHz, N 20 stopped answering on 11 Dec 2026 without it).
+//            Overload (a one-CPU Pi at 250 kHz, N 20 stopped answering on 11 Dec 2026 without a guard):
+//            --overload share (default, v0.75): keep real-time priority, but pause the capture thread for
+//              --overload-pause us (default 2000) after any 20 ms in which it used >= 90 % of the CPU.
+//            --overload drop (v0.74): drop real-time priority after 1 s at >= 80 % CPU or >= 5 % blocks lost,
+//              until the next rate/N change.  --overload off: no guard.
 //   At start the server reads the board model and the core clock from the firmware (the SPI clock is the core
 //   clock / an even divider) instead of assuming one per model, and warns if the core clock is allowed to change.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -115,7 +117,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.74"
+#define VERSION "0.75"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -611,6 +613,7 @@ static pthread_mutex_t ws_mu = PTHREAD_MUTEX_INITIALIZER;
 static WS_RING_SLOT ws_ring[WS_RING_SLOTS];
 static uint32_t ws_publish_seq;
 static uint32_t ws_drop_total;
+static uint32_t ws_frames_sent;         /* data frames written to clients (printed at exit) */
 
 static pthread_mutex_t ws_ctrl_mu = PTHREAD_MUTEX_INITIALIZER;
 static int ws_streaming;
@@ -2203,6 +2206,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 
                     if (lws_write(wsi, &buf[LWS_PRE], n, LWS_WRITE_BINARY) < 0)
                         return -1;
+                    ws_frames_sent++;
                     dg_ws_send_us = dg_usec_now() - snd_t0;
                     dg_ws_send_bytes = (uint32_t)n;
                     dg_ws_send_seq = seq;
@@ -2447,6 +2451,15 @@ static const char *cpu_affinity_arg = NULL;     /* NULL: every CPU except 0 */
 #define ONE_CORE_GUARD_CPU_PCT  80u     /* capture thread's share of the CPU over a window */
 #define ONE_CORE_GUARD_OVR_PCT  5u      /* overruns as % of the blocks expected in a window */
 #define ONE_CORE_GUARD_WINDOWS  2       /* windows in a row over a limit before real-time priority is dropped */
+/* v0.75: --overload share (default) keeps real-time priority and instead pauses the capture thread for
+ * --overload-pause us (default 2 ms) after any 20 ms in which it used >= 90 % of the CPU, so the WebSocket thread,
+ * ssh and the rest of the Pi get at least about 9 % of the CPU while capture keeps the rest.
+ * --overload drop is the v0.74 guard above; --overload off disables both. */
+#define ONE_CORE_SHARE_WINDOW_NS 20000000ull
+#define ONE_CORE_SHARE_CPU_PCT  90u
+static int one_core_overload = 1;       /* 0: off, 1: share, 2: drop */
+static uint32_t one_core_pause_us = 2000u;
+static uint32_t one_core_pauses = 0;
 static int one_core_want = -1;          /* -1: auto (one CPU online), 0: --multi-core, 1: --one-core */
 static int one_core = 0;                /* resolved by board_detect() */
 static int one_core_rt_want = 1;        /* --no-rt: keep the normal priority */
@@ -2567,8 +2580,44 @@ static void one_core_guard(int reset)
     uint64_t now, cpu, wall, blocks;
     uint32_t cpu_pct, ovr;
 
-    if (!one_core_rt_on_now)
+    if (!one_core_rt_on_now || one_core_overload == 0)
         return;
+    if (one_core_overload == 1)
+    {
+        static uint64_t s0_ns, sc0_ns;
+        static int said;
+
+        now = ts_ns(CLOCK_MONOTONIC);
+        if (reset || s0_ns == 0)
+        {
+            s0_ns = now;
+            sc0_ns = ts_ns(CLOCK_THREAD_CPUTIME_ID);
+            if (reset)
+                said = 0;
+            return;
+        }
+        wall = now - s0_ns;
+        if (wall < ONE_CORE_SHARE_WINDOW_NS)
+            return;
+        cpu = ts_ns(CLOCK_THREAD_CPUTIME_ID);
+        cpu_pct = (uint32_t)((cpu - sc0_ns) * 100ull / wall);
+        if (cpu_pct >= ONE_CORE_SHARE_CPU_PCT)
+        {
+            usleep(one_core_pause_us);
+            one_core_pauses++;
+            if (!said)
+            {
+                said = 1;
+                printf("One-core mode: overloaded (capture thread %u %% of the CPU); pausing %u us after every busy "
+                       "20 ms so the rest of the Pi keeps running. Use a larger N or a lower rate.\n",
+                       cpu_pct, one_core_pause_us);
+                fflush(stdout);
+            }
+        }
+        s0_ns = ts_ns(CLOCK_MONOTONIC);
+        sc0_ns = ts_ns(CLOCK_THREAD_CPUTIME_ID);
+        return;
+    }
     now = ts_ns(CLOCK_MONOTONIC);
     if (reset || w0_ns == 0)
     {
@@ -2798,6 +2847,18 @@ int main(int argc, char *argv[])
         if (strcmp(argv[args], "--no-rt") == 0)        // --no-rt: one-core mode without real-time priority
         {
             one_core_rt_want = 0;
+            continue;
+        }
+        if (strcmp(argv[args], "--overload") == 0 && args < argc - 1)   // --overload <share|drop|off>
+        {
+            const char *m = argv[++args];
+            one_core_overload = strcmp(m, "drop") == 0 ? 2 : strcmp(m, "off") == 0 ? 0 : 1;
+            continue;
+        }
+        if (strcmp(argv[args], "--overload-pause") == 0 && args < argc - 1)   // --overload-pause <us>
+        {
+            int us = atoi(argv[++args]);
+            one_core_pause_us = us < 100 ? 100u : us > 20000 ? 20000u : (uint32_t)us;
             continue;
         }
         if (strcmp(argv[args], "--rx-nowait") == 0)
@@ -3676,7 +3737,11 @@ void terminate(int sig)
     if (fifo_name)
         destroy_fifo(fifo_name, fifo_fd);
     if (samp_total)
+    {
         printf("Total samples %u, overruns %u, buffer utilization = %u bytes\n", samp_total, overrun_total, samp_total * SAMP_SIZE);
+        printf("WebSocket frames sent %u, skipped %u; one-core overload pauses %u\n",
+               ws_frames_sent, ws_drop_total, one_core_pauses);
+    }
     if (!hw_rx_fifo_clear)
         printf("RX partial words repaired: %u\n", hw_rx_repairs);
     exit(0);
