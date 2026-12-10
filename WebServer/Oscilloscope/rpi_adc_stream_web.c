@@ -55,6 +55,9 @@
 //            instead of every 10 us, and runs the capture thread at real-time priority 10 (SCHED_FIFO) so a finished
 //            block is collected before the WebSocket thread or other programs run; a slow page then loses frames
 //            (drops), not blocks (overruns). --no-rt keeps the normal priority.
+//            Overload guard (v0.74): if the capture thread takes >= 80 % of the CPU or loses >= 5 % of blocks for
+//            1 s, real-time priority is dropped until the next rate/N change, so ssh and the rest of the Pi still
+//            run (a one-CPU Pi at 250 kHz, N 20 stopped answering on 11 Dec 2026 without it).
 //   At start the server reads the board model and the core clock from the firmware (the SPI clock is the core
 //   clock / an even divider) instead of assuming one per model, and warns if the core clock is allowed to change.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -112,7 +115,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.73"
+#define VERSION "0.74"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -2435,10 +2438,20 @@ static const char *cpu_affinity_arg = NULL;     /* NULL: every CPU except 0 */
 #define ONE_CORE_IDLE_MIN_US    10u
 #define ONE_CORE_IDLE_MAX_US    2000u
 #define ONE_CORE_WARN_BLOCKS_S  1000u   /* blocks per second above which a single core may not keep up */
+/* Overload guard (v0.74). On 11 Dec 2026 a one-CPU Pi at 250 kHz, N 20 with the page streaming stopped answering
+ * for 1.5 hours (ssh never got its banner; a power cycle was needed): the SCHED_FIFO capture thread kept the only
+ * CPU. The guard measures the capture thread's CPU share and the overruns over each 0.5 s window; after two
+ * windows in a row at or above either limit it drops real-time priority, so the WebSocket thread, ssh and the
+ * rest of the system share the CPU again. The next settings change (rate or N) turns real-time priority back on. */
+#define ONE_CORE_GUARD_WINDOW_NS 500000000ull
+#define ONE_CORE_GUARD_CPU_PCT  80u     /* capture thread's share of the CPU over a window */
+#define ONE_CORE_GUARD_OVR_PCT  5u      /* overruns as % of the blocks expected in a window */
+#define ONE_CORE_GUARD_WINDOWS  2       /* windows in a row over a limit before real-time priority is dropped */
 static int one_core_want = -1;          /* -1: auto (one CPU online), 0: --multi-core, 1: --one-core */
 static int one_core = 0;                /* resolved by board_detect() */
 static int one_core_rt_want = 1;        /* --no-rt: keep the normal priority */
 static int one_core_rt_on_now = 0;
+static int one_core_guard_tripped = 0;
 
 /* Board model and CPU count; decides one-core mode. */
 static void board_detect(void)
@@ -2534,6 +2547,61 @@ static void one_core_rt_off(void)
     memset(&sp, 0, sizeof(sp));
     pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
     one_core_rt_on_now = 0;
+}
+
+static uint64_t ts_ns(clockid_t id)
+{
+    struct timespec ts;
+
+    clock_gettime(id, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Overload guard: call from the capture thread after every pass of the capture loop; reset = 1 starts a new
+ * measurement (stream start or settings change). Costs one vDSO clock read per pass. */
+static void one_core_guard(int reset)
+{
+    static uint64_t w0_ns, c0_ns;
+    static uint32_t ovr0;
+    static int hot;
+    uint64_t now, cpu, wall, blocks;
+    uint32_t cpu_pct, ovr;
+
+    if (!one_core_rt_on_now)
+        return;
+    now = ts_ns(CLOCK_MONOTONIC);
+    if (reset || w0_ns == 0)
+    {
+        w0_ns = now;
+        c0_ns = ts_ns(CLOCK_THREAD_CPUTIME_ID);
+        ovr0 = overrun_total;
+        hot = 0;
+        return;
+    }
+    wall = now - w0_ns;
+    if (wall < ONE_CORE_GUARD_WINDOW_NS)
+        return;
+    cpu = ts_ns(CLOCK_THREAD_CPUTIME_ID);
+    cpu_pct = (uint32_t)((cpu - c0_ns) * 100ull / wall);
+    ovr = overrun_total - ovr0;
+    blocks = sample_count > 0 ? (uint64_t)sample_rate * wall / 1000000000ull / (uint64_t)sample_count : 0;
+    if (cpu_pct >= ONE_CORE_GUARD_CPU_PCT || (blocks > 0 && (uint64_t)ovr * 100ull >= blocks * ONE_CORE_GUARD_OVR_PCT))
+        hot++;
+    else
+        hot = 0;
+    w0_ns = now;
+    c0_ns = cpu;
+    ovr0 = overrun_total;
+    if (hot >= ONE_CORE_GUARD_WINDOWS)
+    {
+        one_core_rt_off();
+        one_core_guard_tripped = 1;
+        hot = 0;
+        printf("One-core mode: overloaded (capture thread %u %% of the CPU, %u of about %llu blocks lost in %.1f s); "
+               "real-time priority off so the rest of the Pi keeps running. Use a larger N or a lower rate.\n",
+               cpu_pct, ovr, (unsigned long long)blocks, (double)wall / 1e9);
+        fflush(stdout);
+    }
 }
 
 static void cpu_affinity_apply(void)
@@ -3368,6 +3436,12 @@ int main(int argc, char *argv[])
                         printf("One-core mode: %u blocks/s; one core may not keep up above about %u, "
                                "use a larger N\n", (uint32_t)sample_rate / (uint32_t)sample_count,
                                ONE_CORE_WARN_BLOCKS_S);
+                    if (hw_dma && one_core_guard_tripped && need_restart)
+                    {
+                        one_core_guard_tripped = 0;
+                        one_core_rt_on();       /* new settings: try real-time priority again */
+                    }
+                    one_core_guard(1);
                 }
                 if (ws_single)
                     adc_stream_ws_single(sample_count);
@@ -3375,6 +3449,7 @@ int main(int argc, char *argv[])
                 {
                     if (!adc_stream_ws(&vc_mem, sample_count))
                         usleep(one_core ? one_core_idle_us() : 10);
+                    one_core_guard(0);
                 }
                 else if (ws_pwm_hybrid)
                 {
