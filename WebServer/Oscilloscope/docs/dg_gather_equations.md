@@ -421,10 +421,11 @@ Non-`-H` captures: these columns are zero.
 | DG3W | `client_decode_us` | \(t_{\mathrm{client,decode}}\) | Client ADCS parse (METRICS) |
 | DG3W | `client_render_us` | \(t_{\mathrm{client,render}}\) | Client voltage/UI (METRICS) |
 | DG3W | `client_metrics_seq` | — | ADCT seq client processed |
+| DG3W | `client_draw_us` | \(t_{\mathrm{client,draw}}\) | WebGL draw call, `wglp.update()` (v0.72+, last column) |
 
 **Client columns are not about the frame on their row.** A browser report arrives after the frame it timed was drawn. Each report is written once, on the next DG3W row, and `client_metrics_seq` names the frame it timed; on all other rows the four client columns are **empty**. The page sends at most one report per displayed frame (about 60 per second).
 
-- `client_render_us` covers updating the trace data, not the WebGL draw call.
+- `client_render_us` covers updating the trace data, not the WebGL draw call. From v0.72 the page also times the draw call, `client_draw_us`: the CPU time of `wglp.update()`, which hands the draw to the GPU but does not wait for it. Open the page with `?drawsync=1` to add `gl.finish()`, so the time runs until the GPU has finished; this slows drawing, so use it only for a separate measurement run. Older pages leave the column empty.
 - Browser timers are coarse (often 0.1 ms), so small values are quantized.
 - Use **one** client while gathering: reports from several pages are not told apart.
 - Set Trigger to **None** or **Auto**. In Normal or Single, `client_metrics_seq` can name a later frame than the one timed.
@@ -454,6 +455,8 @@ T_{\mathrm{WS,Pi}} = T_{\mathrm{capture}} + t_{\mathrm{proc}} + t_{\mathrm{publi
 T_{\mathrm{e2e}} \approx T_{\mathrm{WS,Pi}} + \mathrm{RTT} + t_{\mathrm{client,decode}} + t_{\mathrm{client,render}}
 ```
 
+With the draw time (v0.72+): \(T_{\mathrm{e2e,draw}} = T_{\mathrm{e2e}} + t_{\mathrm{client,draw}}\).
+
 ### Client METRICS frame (ADCC opcode 6)
 
 ```latex
@@ -461,6 +464,8 @@ T_{\mathrm{e2e}} \approx T_{\mathrm{WS,Pi}} + \mathrm{RTT} + t_{\mathrm{client,d
 \text{render\_us} \rightarrow \texttt{sample\_count},\quad
 \text{seq} \rightarrow \texttt{flags}
 ```
+
+From v0.72 the page sets bit 31 of `sample_rate` and packs two times into it: bits 0–15 decode µs, bits 16–30 draw µs (each clamped). The server reads the old layout when bit 31 is clear.
 
 ### Frame size
 

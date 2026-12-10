@@ -70,6 +70,8 @@
 //   Data:  [WS_DATA_HDR 16B][samples N*4B][optional WS_DATA_TRAILER 32B]
 //   Ctrl:  WS_CTRL_FRAME 20B  (START/STOP/SET/RTT/METRICS from client)
 //   METRICS: client decode/render us + seq in WS_CTRL_FRAME fields
+//           v0.72+: if bit 31 of sample_rate is set, bits 0-15 = decode us and bits 16-30 = WebGL draw us
+//           (CPU time of the draw call, or with ?drawsync=1 on the page, until the GPU finished); DG3W client_draw_us
 //   Status: WS_STATUS_FRAME (ADCC opcode STATUS) server -> client ACK/hello
 //           v0.58+: trailing requested_rate + achieved_rate (WS_FEAT_RATE_DETAIL)
 //           v0.62+: trailing rndis_tx_bps + rndis_rx_bps (WS_FEAT_RNDIS, Pi net stats)
@@ -103,7 +105,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.71"
+#define VERSION "0.72"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -632,6 +634,8 @@ static volatile uint32_t dg_client_decode_us;
 static volatile uint32_t dg_client_render_us;
 static volatile uint32_t dg_client_metrics_seq;
 static volatile uint32_t dg_client_handler_us;
+static volatile uint32_t dg_client_draw_us;
+static int dg_client_draw_valid;     /* v0.72: the report carried a draw time (bit 31 of the decode field) */
 static int dg_client_report_new;      /* METRICS received and not yet written (WS thread only) */
 static uint32_t dg_ctrl_recv_us;
 static int dg_ctrl_status_pending;
@@ -1322,7 +1326,7 @@ static void dg_mode3_write_headers(FILE *fp)
     fprintf(fp,
             "record_type,publish_seq,queue_wait_us,ws_send_us,set_to_status_us,"
             "client_decode_us,client_render_us,client_handler_us,client_metrics_seq,"
-            "measured_ws_delivery_fps_x1000\n");
+            "measured_ws_delivery_fps_x1000,client_draw_us\n");
     gather_csv_header_done[3] = 1;
 }
 
@@ -1487,6 +1491,7 @@ static void dg_emit_ws_send_metrics(uint32_t seq, uint32_t queue_wait_us, uint32
     uint32_t set_lat;
     uint32_t now_us, ws_delivery_fps_x1000 = 0;
     char client_cols[64] = ",,,";       /* decode, render, handler, seq: empty = no new report */
+    char draw_col[16] = "";             /* WebGL draw us (v0.72 page): empty = none */
 
     if (gather_mode != 3)
         return;
@@ -1505,15 +1510,17 @@ static void dg_emit_ws_send_metrics(uint32_t seq, uint32_t queue_wait_us, uint32
         snprintf(client_cols, sizeof(client_cols), "%u,%u,%u,%u",
                  dg_client_decode_us, dg_client_render_us,
                  dg_client_handler_us, dg_client_metrics_seq);
+        if (dg_client_draw_valid)
+            snprintf(draw_col, sizeof(draw_col), "%u", dg_client_draw_us);
         dg_client_report_new = 0;
     }
 
     dg_open_log();
     fp = dg_output();
     dg_mode3_write_headers(fp);
-    fprintf(fp, "DG3W,%u,%u,%u,%u,%s,%u\n",
+    fprintf(fp, "DG3W,%u,%u,%u,%u,%s,%u,%s\n",
             seq, queue_wait_us, send_us, set_lat,
-            client_cols, ws_delivery_fps_x1000);
+            client_cols, ws_delivery_fps_x1000, draw_col);
     fflush(fp);
 }
 
@@ -2030,10 +2037,21 @@ static void ws_handle_control_frame(struct lws *wsi, WS_CLIENT_STATE *ps,
             lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_METRICS:
-            dg_client_decode_us = rate;
+            if (rate & 0x80000000u)
+            {
+                /* v0.72 page: decode in bits 0-15, WebGL draw in bits 16-30 */
+                dg_client_decode_us = rate & 0xFFFFu;
+                dg_client_draw_us = (rate >> 16) & 0x7FFFu;
+                dg_client_draw_valid = 1;
+            }
+            else
+            {
+                dg_client_decode_us = rate;
+                dg_client_draw_valid = 0;
+            }
             dg_client_render_us = count;
             dg_client_metrics_seq = flags;
-            dg_client_handler_us = rate + count;
+            dg_client_handler_us = dg_client_decode_us + count;   /* decode + update; draw not included */
             dg_client_report_new = 1;
             break;
         default:
