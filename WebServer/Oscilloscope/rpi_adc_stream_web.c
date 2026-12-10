@@ -50,6 +50,13 @@
 //   --spi-rdreq <n>  -H, test: SPI RX DMA request threshold (SPI_DC bits 16-23, default 4).
 //   -b <2|3>  -H receive blocks the DMA cycles through (default 3). 3 gives the server two block times,
 //            not one, to collect a finished block before the DMA writes over it; -b 2 is the old ping-pong.
+//   --one-core / --multi-core  one-core mode on or off. Default: on when only one CPU is online (Pi Zero, Pi 1,
+//            or a Pi booted with maxcpus=1). It sleeps about 1/8 of a block between checks for a finished block
+//            instead of every 10 us, and runs the capture thread at real-time priority 10 (SCHED_FIFO) so a finished
+//            block is collected before the WebSocket thread or other programs run; a slow page then loses frames
+//            (drops), not blocks (overruns). --no-rt keeps the normal priority.
+//   At start the server reads the board model and the core clock from the firmware (the SPI clock is the core
+//   clock / an even divider) instead of assuming one per model, and warns if the core clock is allowed to change.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
 // sudo ./rpi_adc_stream_web -W -H -K 12500000 -N 2000 -R 200000 -M 3 -E ws.csv
 // sudo ./rpi_adc_stream_web -W -N 2000 -R 20000 -M 2 -E batch_metrics.csv
@@ -105,7 +112,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.72"
+#define VERSION "0.73"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -2422,6 +2429,113 @@ static int instance_lock_take(void)
 /* CPU pinning (-A). Runs before any thread starts, so the WebSocket thread inherits it. */
 static const char *cpu_affinity_arg = NULL;     /* NULL: every CPU except 0 */
 
+/* ---------- one-core mode (v0.73): Pi Zero / Pi 1, or any Pi with one CPU online ---------- */
+#define VC_CLOCK_CORE           4       /* firmware clock id of the core (VPU) clock, which also clocks SPI0 */
+#define ONE_CORE_RT_PRIO        10      /* SCHED_FIFO priority of the capture thread in one-core mode */
+#define ONE_CORE_IDLE_MIN_US    10u
+#define ONE_CORE_IDLE_MAX_US    2000u
+#define ONE_CORE_WARN_BLOCKS_S  1000u   /* blocks per second above which a single core may not keep up */
+static int one_core_want = -1;          /* -1: auto (one CPU online), 0: --multi-core, 1: --one-core */
+static int one_core = 0;                /* resolved by board_detect() */
+static int one_core_rt_want = 1;        /* --no-rt: keep the normal priority */
+static int one_core_rt_on_now = 0;
+
+/* Board model and CPU count; decides one-core mode. */
+static void board_detect(void)
+{
+    char model[96] = "unknown";
+    FILE *fp = fopen("/proc/device-tree/model", "r");
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN), nconf = sysconf(_SC_NPROCESSORS_CONF);
+
+    if (fp)
+    {
+        size_t n = fread(model, 1, sizeof(model) - 1, fp);
+        model[n] = 0;
+        fclose(fp);
+    }
+    one_core = one_core_want >= 0 ? one_core_want : (ncpu == 1);
+    printf("Board: %s | CPUs online %ld of %ld | one-core mode %s\n", model, ncpu, nconf,
+           one_core ? (one_core_want == 1 ? "on (--one-core)" : "on (one CPU online)")
+                    : (one_core_want == 0 ? "off (--multi-core)" : "off"));
+}
+
+/* The SPI clock is the core clock / an even divider. Read the core clock from the firmware rather than
+ * assuming one per model (the table in rpi_dma_utils.c assumes 400 MHz on a Pi Zero / Pi 1, 250 MHz on a
+ * Pi Zero 2 W / 2 / 3); a wrong assumption gives a wrong SPI clock (fault 2, 5 Dec 2026). Needs map_devices(). */
+static void core_clock_from_firmware(void)
+{
+    uint32_t now, lo, hi, assumed = spi_clock_hz;
+    int fd;
+
+    if (phys_reg_base != PI_01_REG_BASE && phys_reg_base != PI_23_REG_BASE)
+        return;                         /* Pi 4: SPI is not on the core clock this way; keep the table */
+    fd = open_mbox();
+    now = get_vc_clock(fd, VC_CLOCK_CORE, 0x30002);
+    hi = get_vc_clock(fd, VC_CLOCK_CORE, 0x30004);
+    lo = get_vc_clock(fd, VC_CLOCK_CORE, 0x30007);
+    close_mbox(fd);
+    if (now < 100000000u || now > 1000000000u)
+    {
+        printf("Core clock: not read from the firmware; assuming %u Hz\n", assumed);
+        return;
+    }
+    spi_clock_hz = now;
+    if (now != assumed)
+        printf("Core clock: %u Hz from the firmware (the model table assumed %u Hz)\n", now, assumed);
+    else
+        printf("Core clock: %u Hz from the firmware\n", now);
+    if (lo && hi && lo != hi)
+        fprintf(stderr, "Warning: the core clock may change between %u and %u Hz, and the SPI clock with it. "
+                "Set core_freq and core_freq_min to the same value in config.txt (LABSoft uses 250).\n", lo, hi);
+}
+
+/* One-core mode: time between checks for a finished block, about 1/8 of a block (the DMA overwrites a block
+ * only after (b - 1) block times), 10 us .. 2 ms. */
+static uint32_t one_core_idle_us(void)
+{
+    uint64_t us = sample_rate > 0 ? (uint64_t)sample_count * 1000000ull / (uint64_t)sample_rate / 8u : 0;
+
+    if (us < ONE_CORE_IDLE_MIN_US)
+        us = ONE_CORE_IDLE_MIN_US;
+    if (us > ONE_CORE_IDLE_MAX_US)
+        us = ONE_CORE_IDLE_MAX_US;
+    return (uint32_t)us;
+}
+
+/* One-core mode: real-time priority for the calling (capture) thread only. The WebSocket thread is created
+ * before this and keeps the normal priority. The kernel's RT limit (sched_rt_runtime_us, 95 %) still leaves
+ * time for everything else. */
+static void one_core_rt_on(void)
+{
+    struct sched_param sp;
+
+    if (!one_core || !one_core_rt_want)
+        return;
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = ONE_CORE_RT_PRIO;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0)
+    {
+        one_core_rt_on_now = 1;
+        printf("One-core mode: capture thread at real-time priority %d (SCHED_FIFO); WebSocket thread normal\n",
+               ONE_CORE_RT_PRIO);
+    }
+    else
+        fprintf(stderr, "One-core mode: real-time priority not set (%s); running at normal priority\n",
+                strerror(errno));
+}
+
+/* Back to normal priority, e.g. before writing a large CSV at exit. */
+static void one_core_rt_off(void)
+{
+    struct sched_param sp;
+
+    if (!one_core_rt_on_now)
+        return;
+    memset(&sp, 0, sizeof(sp));
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+    one_core_rt_on_now = 0;
+}
+
 static void cpu_affinity_apply(void)
 {
     cpu_set_t set;
@@ -2601,6 +2715,21 @@ int main(int argc, char *argv[])
         if (strcmp(argv[args], "--spi-rdreq") == 0 && args < argc - 1)  // --spi-rdreq <n> (test)
         {
             hw_spi_rdreq = (uint32_t)atoi(argv[++args]) & 0xFFu;
+            continue;
+        }
+        if (strcmp(argv[args], "--one-core") == 0)     // --one-core: one-core mode on (default: one CPU online)
+        {
+            one_core_want = 1;
+            continue;
+        }
+        if (strcmp(argv[args], "--multi-core") == 0)   // --multi-core: one-core mode off
+        {
+            one_core_want = 0;
+            continue;
+        }
+        if (strcmp(argv[args], "--no-rt") == 0)        // --no-rt: one-core mode without real-time priority
+        {
+            one_core_rt_want = 0;
             continue;
         }
         if (strcmp(argv[args], "--rx-nowait") == 0)
@@ -2847,6 +2976,7 @@ int main(int argc, char *argv[])
     /* Before the CSV and the hardware: a refused copy must leave both untouched. */
     if (!instance_lock_take())
         exit(1);
+    board_detect();
     cpu_affinity_apply();
     if (gather_mode && gather_csv_path)
         dg_open_log();
@@ -2862,6 +2992,7 @@ int main(int argc, char *argv[])
 
     map_devices();
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
+    core_clock_from_firmware();
     signal(SIGINT, terminate);
     if (hw_dma)
     {
@@ -3100,6 +3231,8 @@ int main(int argc, char *argv[])
                    WS_RING_SLOTS);
         printf("Hardware max sample rate: %u Hz (dual ADS7883 @ %u Hz SPI, %u clocks/sample)\n",
                hw_max_sample_rate, spi_freq_actual, SPI_CLKS_PER_DUAL_SAMPLE);
+        if (hw_dma)
+            one_core_rt_on();
         if (gather_mode)
         {
             printf("Data gather mode %d CSV -> %s\n", gather_mode,
@@ -3230,13 +3363,18 @@ int main(int argc, char *argv[])
                            ws_force_dma ? "paced-DMA" : "single",
                            (sample_count > 0 && sample_rate > 0) ?
                            (double)sample_rate / sample_count : 0.0);
+                    if (one_core && sample_count > 0 &&
+                        (uint32_t)sample_rate / (uint32_t)sample_count > ONE_CORE_WARN_BLOCKS_S)
+                        printf("One-core mode: %u blocks/s; one core may not keep up above about %u, "
+                               "use a larger N\n", (uint32_t)sample_rate / (uint32_t)sample_count,
+                               ONE_CORE_WARN_BLOCKS_S);
                 }
                 if (ws_single)
                     adc_stream_ws_single(sample_count);
                 else if (hw_dma)
                 {
                     if (!adc_stream_ws(&vc_mem, sample_count))
-                        usleep(10);
+                        usleep(one_core ? one_core_idle_us() : 10);
                 }
                 else if (ws_pwm_hybrid)
                 {
@@ -3428,6 +3566,7 @@ void terminate(int sig)
     if (closing)                        /* a second Ctrl+C must not cut the CSV short */
         return;
     closing = 1;
+    one_core_rt_off();                  /* the CSV write below must not hold the only CPU at RT priority */
     printf("Closing\n");
     cpu_gov_restore();
 
