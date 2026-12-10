@@ -36,9 +36,10 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
-//   --rx-keep  -H: do not clear the SPI RX FIFO on every sample; the WebSocket path repairs the partial word a late
-//            receive DMA reads (v0.69). 10 Dec 2026, 10 s runs: 250 kHz 0 lost (default 95), 266.7 kHz at 12.5 MHz 0 lost
-//            (default ~1.3 per block). Opt-in: the single-capture and CSV paths do not repair yet.
+//   --rx-clear  -H: clear the SPI RX FIFO on every sample, as before v0.70 (loses a sample whenever the receive DMA
+//            is late). Default since v0.70: keep the FIFO and repair the partial word a late receive DMA reads, in every
+//            copy path. 10 Dec 2026, 10 s runs: 250 kHz 0 lost (--rx-clear 95), 266.7 kHz at 12.5 MHz 0 lost
+//            (--rx-clear ~1.3 per block). -Q always uses --rx-clear (it reads the raw blocks). --rx-keep = default.
 //            --dma-prio <0-15>: AXI priority + panic priority of DMA A/B/C (default 0).
 //            --rx-nowait: SPI RX DMA does not wait for SDRAM write responses. Neither changed the 250 kHz sample
 //            loss (task 1d, 10 Dec 2026: 38-60 vs 47-58 and 39-74 vs 68-92 lost per 10 s); kept for re-tests.
@@ -100,7 +101,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.69"
+#define VERSION "0.70"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -196,6 +197,22 @@ static uint32_t hw_rx_carry, hw_rx_carry_set, hw_rx_repairs;
 static void hw_rx_repair_reset(void)
 {
     hw_rx_carry_set = 0;
+}
+
+static int hw_dma_copy_repair(uint32_t *dst, const uint32_t *src, int nsamp);
+static int hw_rx_fifo_clear;
+extern int hw_dma;
+
+/* Copy one finished receive block: with the per-sample RX clear (--rx-clear) or without -H a plain copy, otherwise
+ * the repairing copy (only the -H chain keeps the RX FIFO). Returns the number of samples written. */
+static int hw_dma_copy_block(uint32_t *dst, const uint32_t *src, int nsamp)
+{
+    if (hw_rx_fifo_clear || !hw_dma)
+    {
+        hw_dma_copy_samples(dst, src, nsamp);
+        return(nsamp);
+    }
+    return(hw_dma_copy_repair(dst, src, nsamp));
 }
 
 static int hw_dma_copy_repair(uint32_t *dst, const uint32_t *src, int nsamp)
@@ -310,8 +327,8 @@ static int hw_rx_blocks = 3;
  * to collect each word (about 1.3 us at 250 kHz / 12.5 MHz); when it is later than that the word is wiped and one
  * sample is lost, though CS stays on time (task 1d, 10 Dec 2026). --rx-keep clears TX only: no word is wiped, but a
  * late channel B reads one partial word (first byte + zeros); adc_stream_ws merges it with the next word
- * (hw_dma_copy_repair), so no sample is lost or added. Opt-in until the other copy paths repair too. */
-static int hw_rx_fifo_clear = 1;
+ * (hw_dma_copy_repair), so no sample is lost or added. Default since v0.70 (every copy path); --rx-clear: old. */
+static int hw_rx_fifo_clear = 0;   /* v0.70: keep the RX FIFO and repair (default); --rx-clear: old per-sample clear */
 /* --dma-prio <0-15>: AXI priority and panic priority of DMA channels A, B, C (DMA CS bits 16-23; default 0). */
 static uint32_t hw_dma_prio = 0;
 /* --rx-nowait (test): SPI RX CBs do not wait for each SDRAM write response (no DMA_WAIT_RESP). */
@@ -2546,9 +2563,14 @@ int main(int argc, char *argv[])
     printf("RPi ADC streamer v" VERSION "\n");
     while (argc > ++args)               // Process command-line args
     {
-        if (strcmp(argv[args], "--rx-keep") == 0)    // --rx-keep: no per-sample RX FIFO clear (test only)
+        if (strcmp(argv[args], "--rx-keep") == 0)    // --rx-keep: keep RX FIFO + repair (default since v0.70)
         {
             hw_rx_fifo_clear = 0;
+            continue;
+        }
+        if (strcmp(argv[args], "--rx-clear") == 0)   // --rx-clear: old per-sample RX FIFO clear (loses samples)
+        {
+            hw_rx_fifo_clear = 1;
             continue;
         }
         if (strcmp(argv[args], "--governor") == 0 && args < argc - 1)   // --governor <name|keep>
@@ -2694,6 +2716,7 @@ int main(int argc, char *argv[])
                 sweep_start = (uint32_t)atoi(argv[++args]);
                 sweep_stop  = (uint32_t)atoi(argv[++args]);
                 sweep_step  = (uint32_t)atoi(argv[++args]);
+                hw_rx_fifo_clear = 1;   /* the sweep reads the raw DMA blocks: keep the old per-sample clear */
                 if (sweep_start < 1000 || sweep_stop < sweep_start || sweep_step == 0)
                 {
                     fprintf(stderr, "Error: -Q needs start >= 1000, stop >= start, step > 0\n");
@@ -2862,8 +2885,8 @@ int main(int argc, char *argv[])
     if (hw_dma || hw_pwm_hybrid || testmode)
         pwm_log_config(sample_rate);
     if (hw_dma)
-        printf("SPI RX FIFO: %s; DMA priority %u\n", hw_rx_fifo_clear ? "cleared every sample"
-                                                      : "kept between samples (--rx-keep, test only)", hw_dma_prio);
+        printf("SPI RX FIFO: %s; DMA priority %u\n", hw_rx_fifo_clear ? "cleared every sample (--rx-clear)"
+                                                      : "kept between samples, partial words repaired", hw_dma_prio);
     if (hw_dma && hw_rx_nowait)
         printf("SPI RX DMA: no write-response wait (--rx-nowait)\n");
     if (hw_dma && sample_rate >= LAB_TARGET_SAMPLE_RATE_HZ &&
@@ -3636,6 +3659,7 @@ static void hw_rx_clear_all(ADC_DMA_DATA *dp)
 
     for (n = 0; n < HW_RX_MAX_BLOCKS; n++)
         *HW_STATE(dp, n) = 0;
+    hw_rx_repair_reset();   /* blocks were dropped: a held partial word no longer joins the next one */
 }
 
 _Static_assert(MAX_SAMPS * SAMP_SIZE <= 0xFFFF,
@@ -4085,7 +4109,8 @@ static int test_hw_dma_block(MEM_MAP *mp, int nsamp, uint32_t *batch_us, uint32_
                                     (const uint32_t *)HW_RXD1(dp);
             uint32_t bu = 0, fu = 0;
 
-            hw_dma_copy_samples(rx_buff, src, nsamp);
+            int got = hw_dma_copy_block(rx_buff, src, nsamp);
+
             if (fill_start != 0 && ready_us >= fill_start)
             {
                 bu = ready_us - fill_start;
@@ -4098,8 +4123,8 @@ static int test_hw_dma_block(MEM_MAP *mp, int nsamp, uint32_t *batch_us, uint32_
             if (batch_us)
                 *batch_us = bu;
             if (achieved_hz && bu > 0)
-                *achieved_hz = ws_measure_achieved_rate((uint32_t)nsamp, bu);
-            if (raw0 && nsamp > 0)
+                *achieved_hz = ws_measure_achieved_rate((uint32_t)got, bu);
+            if (raw0 && got > 0)
             {
                 *raw0 = rx_buff[0];
                 if (adc1)
@@ -4198,22 +4223,23 @@ static void hw_dma_offline_gather(MEM_MAP *mp, int nsamp)
             uint32_t fill_start = *HW_USEC(dp, n);
             uint32_t proc_t0, proc_us, batch_us = 0;
             const uint32_t *src = (const uint32_t *)HW_RXD(dp, n);
+            int nout;
 
             proc_t0 = dg_usec_now();
-            hw_dma_copy_samples(rx_buff, src, nsamp);
+            nout = hw_dma_copy_block(rx_buff, src, nsamp);
             proc_us = dg_usec_now() - proc_t0;
             if (fill_start != 0 && ready_us >= fill_start)
                 batch_us = ready_us - fill_start;
-            dg1_commit(DG_CAP_HW_DMA, n, (uint32_t)nsamp, fill_start, ready_us,
+            dg1_commit(DG_CAP_HW_DMA, n, (uint32_t)nout, fill_start, ready_us,
                        dg_usec_now(), proc_us, 0, 0, rx_buff);
-            hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nsamp,
+            hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nout,
                                        fill_start, ready_us, batch_us, rx_buff);
             if (gather_mode >= 2)
             {
-                dg_emit_mode2_or_3((uint32_t)nsamp, batch_us,
+                dg_emit_mode2_or_3((uint32_t)nout, batch_us,
                                    0, 0, 0, 0, 0, proc_us,
                                    0, 0, 0,
-                                   ws_measure_achieved_rate((uint32_t)nsamp,
+                                   ws_measure_achieved_rate((uint32_t)nout,
                                                             batch_us),
                                    fill_start, ready_us, n);
             }
@@ -4619,13 +4645,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 
             samp_total += nsamp;
             proc_t0 = dg_usec_now();
-            if (hw_rx_fifo_clear)
-            {
-                hw_dma_copy_samples(rx_buff, src, (int)nsamp);
-                nout = nsamp;
-            }
-            else
-                nout = hw_dma_copy_repair(rx_buff, src, (int)nsamp);
+            nout = hw_dma_copy_block(rx_buff, src, (int)nsamp);
             proc_us = dg_usec_now() - proc_t0;
             usec = *HW_USEC(dp, n);
             if (usec == 0)
@@ -4903,7 +4923,7 @@ int adc_stream_csv(MEM_MAP *mp, char *vals, int maxlen, int nsamp)
         if (n >= 0)
         {
             samp_total += nsamp;
-            hw_dma_copy_samples(rx_buff, (const uint32_t *)HW_RXD(dp, n), (int)nsamp);
+            nsamp = hw_dma_copy_block(rx_buff, (const uint32_t *)HW_RXD(dp, n), (int)nsamp);
             usec = *HW_USEC(dp, n);
             if (usec == 0)
                 usec = dg_usec_now();
