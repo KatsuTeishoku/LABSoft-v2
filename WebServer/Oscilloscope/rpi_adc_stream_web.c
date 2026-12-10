@@ -36,10 +36,15 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
-//   --rx-keep  -H, test only: do not clear the SPI RX FIFO on every sample (corrupts data when DMA channel B
-//            is late: byte-shifted words). --dma-prio <0-15>: AXI priority + panic priority of DMA A/B/C (default 0).
+//   --rx-keep  -H: do not clear the SPI RX FIFO on every sample; the WebSocket path repairs the partial word a late
+//            receive DMA reads (v0.69). 10 Dec 2026, 10 s runs: 250 kHz 0 lost (default 95), 266.7 kHz at 12.5 MHz 0 lost
+//            (default ~1.3 per block). Opt-in: the single-capture and CSV paths do not repair yet.
+//            --dma-prio <0-15>: AXI priority + panic priority of DMA A/B/C (default 0).
 //            --rx-nowait: SPI RX DMA does not wait for SDRAM write responses. Neither changed the 250 kHz sample
 //            loss (task 1d, 10 Dec 2026: 38-60 vs 47-58 and 39-74 vs 68-92 lost per 10 s); kept for re-tests.
+//   --governor <name|keep>  -H: CPU governor held while running (default performance; restored at exit). ondemand
+//            clock changes stalled the pacing DMA ~20 us (missing CS pulses) at 153.8-181.8 kHz (10 Dec 2026).
+//   --spi-rdreq <n>  -H, test: SPI RX DMA request threshold (SPI_DC bits 16-23, default 4).
 //   -b <2|3>  -H receive blocks the DMA cycles through (default 3). 3 gives the server two block times,
 //            not one, to collect a finished block before the DMA writes over it; -b 2 is the old ping-pong.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -95,7 +100,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.68"
+#define VERSION "0.69"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -180,6 +185,54 @@ static void hw_dma_copy_samples(uint32_t *dst, const uint32_t *src, int nsamp)
         dst[i] = hw_dma_raw_from_spi(src[i]);
 }
 
+/* --rx-keep: repair while copying. When the receive DMA is late it reads one partial word: the first byte of the
+ * sample being received, then three zero bytes (after bswap: 0xBB000000). The other three bytes of that sample come
+ * as the top three bytes of the next word, whose low byte is not data. So the pair is one sample:
+ * (partial & 0xFF000000) | (next >> 8). A valid word never has its low 24 bits all zero (bits 15-12 of every
+ * sample word are 0x1). A partial word at the end of a block is carried into the next block. Returns the number of
+ * samples written (nsamp, or fewer when a pair was merged). Found and checked 10 Dec 2026 (offline: 0 lost, 0 extra). */
+static uint32_t hw_rx_carry, hw_rx_carry_set, hw_rx_repairs;
+
+static void hw_rx_repair_reset(void)
+{
+    hw_rx_carry_set = 0;
+}
+
+static int hw_dma_copy_repair(uint32_t *dst, const uint32_t *src, int nsamp)
+{
+    int i = 0, o = 0;
+
+    if (hw_rx_carry_set && nsamp > 0)
+    {
+        dst[o++] = hw_rx_carry | (hw_dma_raw_from_spi(src[0]) >> 8);
+        hw_rx_carry_set = 0;
+        hw_rx_repairs++;
+        i = 1;
+    }
+    for (; i < nsamp; i++)
+    {
+        uint32_t w = hw_dma_raw_from_spi(src[i]);
+
+        if ((w & 0x00FFFFFFu) == 0)
+        {
+            if (i + 1 < nsamp)
+            {
+                dst[o++] = (w & 0xFF000000u) | (hw_dma_raw_from_spi(src[i + 1]) >> 8);
+                hw_rx_repairs++;
+                i++;
+            }
+            else
+            {
+                hw_rx_carry = w & 0xFF000000u;
+                hw_rx_carry_set = 1;
+            }
+            continue;
+        }
+        dst[o++] = w;
+    }
+    return(o);
+}
+
 // ADC voltage reference (3.3V or 5.0V for ADS7883)
 #define ADC_VREF        5.0
 
@@ -255,14 +308,75 @@ static uint32_t hw_overhead_ns = 985;
 static int hw_rx_blocks = 3;
 /* CB8 clears the SPI RX FIFO on every PWM tick (default). DMA channel B then has only (sample period - 32 SCLK)
  * to collect each word (about 1.3 us at 250 kHz / 12.5 MHz); when it is later than that the word is wiped and one
- * sample is lost, though CS stays on time (task 1d, 10 Dec 2026). --rx-keep (test only) clears TX only: no word is
- * wiped, but a late channel B then reads one word too many (a partial word) and every later word is byte-shifted,
- * so the per-sample clear stays: it re-aligns the bytes on every sample. */
+ * sample is lost, though CS stays on time (task 1d, 10 Dec 2026). --rx-keep clears TX only: no word is wiped, but a
+ * late channel B reads one partial word (first byte + zeros); adc_stream_ws merges it with the next word
+ * (hw_dma_copy_repair), so no sample is lost or added. Opt-in until the other copy paths repair too. */
 static int hw_rx_fifo_clear = 1;
 /* --dma-prio <0-15>: AXI priority and panic priority of DMA channels A, B, C (DMA CS bits 16-23; default 0). */
 static uint32_t hw_dma_prio = 0;
 /* --rx-nowait (test): SPI RX CBs do not wait for each SDRAM write response (no DMA_WAIT_RESP). */
 static int hw_rx_nowait = 0;
+/* --spi-rdreq <n> (test): SPI_DC RX DREQ threshold for -H (default 4). */
+static uint32_t hw_spi_rdreq = 4;
+/* --governor <name|keep>: CPU frequency governor held while the server runs (default performance), restored at exit.
+ * With ondemand, the CPU clock changes whenever the load crosses its threshold; each change stalled DMA channel A
+ * for about 20 us (3-4 missing CS pulses, the same number of samples lost), in pairs 0.705 s apart, at 153.8-181.8 kHz
+ * where the server's load sits near that threshold (10 Dec 2026: 13-36 missing per 10 s; performance: 0 in 2 runs). */
+static const char *cpu_gov_want = "performance";
+static char cpu_gov_saved[32];
+static int cpu_gov_changed;
+
+static int cpu_gov_read(char *buf, size_t n)
+{
+    FILE *fp = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "r");
+    if (!fp)
+        return(0);
+    if (!fgets(buf, (int)n, fp))
+        buf[0] = 0;
+    fclose(fp);
+    buf[strcspn(buf, "\r\n")] = 0;
+    return(buf[0] != 0);
+}
+
+static void cpu_gov_write(const char *gov)
+{
+    char path[80];
+    int c;
+
+    for (c = 0; c < 8; c++)
+    {
+        FILE *fp;
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", c);
+        if ((fp = fopen(path, "w")) == NULL)
+            continue;
+        fputs(gov, fp);
+        fclose(fp);
+    }
+}
+
+static void cpu_gov_hold(void)
+{
+    char now[32];
+
+    if (strcmp(cpu_gov_want, "keep") == 0 || !cpu_gov_read(cpu_gov_saved, sizeof(cpu_gov_saved)))
+        return;
+    if (strcmp(cpu_gov_saved, cpu_gov_want) != 0)
+    {
+        cpu_gov_write(cpu_gov_want);
+        cpu_gov_changed = 1;
+    }
+    if (cpu_gov_read(now, sizeof(now)))
+        printf("CPU governor: %s (was %s; restored at exit; --governor keep leaves it)\n", now, cpu_gov_saved);
+}
+
+static void cpu_gov_restore(void)
+{
+    if (cpu_gov_changed)
+    {
+        cpu_gov_write(cpu_gov_saved);
+        cpu_gov_changed = 0;
+    }
+}
 
 // SPI 0 pin definitions
 #define SPI0_CE0_PIN    8
@@ -2437,6 +2551,16 @@ int main(int argc, char *argv[])
             hw_rx_fifo_clear = 0;
             continue;
         }
+        if (strcmp(argv[args], "--governor") == 0 && args < argc - 1)   // --governor <name|keep>
+        {
+            cpu_gov_want = argv[++args];
+            continue;
+        }
+        if (strcmp(argv[args], "--spi-rdreq") == 0 && args < argc - 1)  // --spi-rdreq <n> (test)
+        {
+            hw_spi_rdreq = (uint32_t)atoi(argv[++args]) & 0xFFu;
+            continue;
+        }
         if (strcmp(argv[args], "--rx-nowait") == 0)
         {
             hw_rx_nowait = 1;
@@ -2696,6 +2820,13 @@ int main(int argc, char *argv[])
     map_devices();
     map_uncached_mem(&vc_mem, VC_MEM_SIZE);
     signal(SIGINT, terminate);
+    if (hw_dma)
+    {
+        cpu_gov_hold();
+        atexit(cpu_gov_restore);
+        if (cpu_gov_changed)
+            signal(SIGTERM, terminate);
+    }
     fe_init();
     pwm_apply_sample_rate(sample_rate);
     f = init_spi((int)spi_freq_hz);
@@ -3255,6 +3386,7 @@ void terminate(int sig)
         return;
     closing = 1;
     printf("Closing\n");
+    cpu_gov_restore();
 
     ws_stop();                          /* first: this thread also writes to the CSV (-M 3) */
     dg1_write_csv();
@@ -3288,6 +3420,8 @@ void terminate(int sig)
         destroy_fifo(fifo_name, fifo_fd);
     if (samp_total)
         printf("Total samples %u, overruns %u, buffer utilization = %u bytes\n", samp_total, overrun_total, samp_total * SAMP_SIZE);
+    if (!hw_rx_fifo_clear)
+        printf("RX partial words repaired: %u\n", hw_rx_repairs);
     exit(0);
 }
 
@@ -3662,7 +3796,7 @@ static void hw_dma_update_pwm_duty(MEM_MAP *mp)
 
 static void hw_dma_prepare_peripherals(void)
 {
-    *REG32(spi_regs, SPI_DC) = (8 << 24) | (4 << 16) | (8 << 8) | 1;
+    *REG32(spi_regs, SPI_DC) = (8 << 24) | (hw_spi_rdreq << 16) | (8 << 8) | 1;
     *REG32(spi_regs, SPI_CS) = SPI_FIFO_CLR;
     *REG32(spi_regs, SPI_CS) = SPI_DMA_EN | ADC_CE_NUM;
     init_pwm((int)pwm_freq_hz, pwm_range, PWM_VALUE);
@@ -3992,6 +4126,7 @@ void adc_dma_init(MEM_MAP *mp, int nsamp, int single)
     hw_dma_sampling = 0;
     hw_dma_config_cbs(mp, nsamp, single);
     hw_dma_prepare_peripherals();
+    hw_rx_repair_reset();
 
     stop_dma(DMA_CHAN_A);
     stop_dma(DMA_CHAN_B);
@@ -4467,7 +4602,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 {
     ADC_DMA_DATA *dp=mp->virt;
     uint32_t usec;
-    int n;
+    int n, nout;
     static uint32_t hw_batch_t0;
 
     n = hw_rx_oldest(dp);   /* oldest finished block (blocks 1 and 2, or 1 to 3 with -b 3) */
@@ -4484,7 +4619,13 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 
             samp_total += nsamp;
             proc_t0 = dg_usec_now();
-            hw_dma_copy_samples(rx_buff, src, (int)nsamp);
+            if (hw_rx_fifo_clear)
+            {
+                hw_dma_copy_samples(rx_buff, src, (int)nsamp);
+                nout = nsamp;
+            }
+            else
+                nout = hw_dma_copy_repair(rx_buff, src, (int)nsamp);
             proc_us = dg_usec_now() - proc_t0;
             usec = *HW_USEC(dp, n);
             if (usec == 0)
@@ -4495,7 +4636,7 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
 
             if (batch_us == 0 && sample_rate > 0)
                 batch_us = (uint32_t)((uint64_t)nsamp * 1000000ull / sample_rate);
-            ws_achieved_rate = ws_measure_achieved_rate(nsamp, batch_us);
+            ws_achieved_rate = ws_measure_achieved_rate(nout, batch_us);
             hw_batch_t0 = ready_us;
 
             if (hw_rx_overrun(dp, n))
@@ -4525,22 +4666,22 @@ int adc_stream_ws(MEM_MAP *mp, int nsamp)
                                 ws_achieved_rate, sample_rate, batch_us);
                 }
                 fprintf(stderr, "Batch: count=%u applied=%u achieved=%u batch_us=%u\n",
-                        nsamp, sample_rate, ws_achieved_rate, batch_us);
+                        nout, sample_rate, ws_achieved_rate, batch_us);
             }
 
             if (gather_mode == 4)
-                hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nsamp, usec, ready_us,
+                hw_dma_emit_gather_capture(batch_seq, n, (uint32_t)nout, usec, ready_us,
                                            batch_us, rx_buff);
-            ws_publish_batch(rx_buff, nsamp, t0_rel, sample_rate);
-            dg1_commit(DG_CAP_HW_DMA, n, (uint32_t)nsamp, usec, ready_us,
+            ws_publish_batch(rx_buff, nout, t0_rel, sample_rate);
+            dg1_commit(DG_CAP_HW_DMA, n, (uint32_t)nout, usec, ready_us,
                        dg_usec_now(), proc_us, dg_last_publish_us, 0, rx_buff);
             if (gather_mode >= 2)
-                dg_emit_mode2_or_3(nsamp, batch_us, 0, 0, 0, 0, 0, proc_us,
+                dg_emit_mode2_or_3(nout, batch_us, 0, 0, 0, 0, 0, proc_us,
                                    dg_last_publish_us, dg_last_frame_bytes,
                                    dg_last_publish_seq, ws_achieved_rate,
                                    usec, ready_us, n);
             if (ws_print)
-                ws_print_batch(rx_buff, NULL, nsamp, t0_rel, sample_rate, block_start);
+                ws_print_batch(rx_buff, NULL, nout, t0_rel, sample_rate, block_start);
             return 1;
         }
     }
