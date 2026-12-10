@@ -212,6 +212,7 @@ void *lock_vc_mem(int fd, int h);
 uint32_t unlock_vc_mem(int fd, int h);
 uint32_t free_vc_mem(int fd, int h);
 uint32_t set_vc_clock(int fd, int id, uint32_t freq);
+uint32_t get_vc_clock(int fd, uint32_t id, uint32_t tag);
 void disp_vc_msg(VC_MSG *msgp);
 void enable_dma(int chan);
 void start_dma(MEM_MAP *mp, int chan, DMA_CB *cbp, uint32_t csval);

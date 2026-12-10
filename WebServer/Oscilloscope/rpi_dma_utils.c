@@ -240,6 +240,16 @@ uint32_t set_vc_clock(int fd, int id, uint32_t freq)
     return(0);
 }
 
+// Read a VideoCore clock, Hz: tag 0x30002 = current, 0x30004 = maximum, 0x30007 = minimum. 0 if not available.
+uint32_t get_vc_clock(int fd, uint32_t id, uint32_t tag)
+{
+    VC_MSG msg={.tag=tag, .blen=8, .dlen=8, .uints={id, 0}};
+
+    if (msg_mbox(fd, &msg) != id)
+        return(0);
+    return(msg.uints[1]);
+}
+
 // Display mailbox message
 void disp_vc_msg(VC_MSG *msgp)
 {
