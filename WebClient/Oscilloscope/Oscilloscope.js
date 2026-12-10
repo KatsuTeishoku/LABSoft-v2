@@ -1631,14 +1631,15 @@ function makeFrontEndChannelState() {
     confirmed: false,
     confirmSeq: 0,
     confirmedAt: 0,
-    pendingSince: 0
+    pendingSince: 0,
+    userChanged: false,   // changed on this page and not yet seen in the server's STATUS
+    lastSendMs: 0
   };
 }
 const frontEndState = {
   ch1: makeFrontEndChannelState(),
   ch2: makeFrontEndChannelState()
 };
-let frontEndLastResendMs = 0;
 
 function recomputeFrontEndConversion() {
   ["ch1", "ch2"].forEach((ch) => {
@@ -3231,11 +3232,39 @@ function frontEndHoldFrame(adctSeq) {
 
 function applyFrontEndFromUi(chKey) {
   readFrontEndFromUi(chKey);
+  const fe = frontEndState[chKey];
+  fe.userChanged = true;
+  fe.lastSendMs = frontEndNowMs();
   sendFrontEnd(chKey);
 }
 
-// Called with every server STATUS. The server keeps the front end state in GPIO only, so after a
-// server restart (or a reconnect) it is back at DC / x0.5: push the UI state again if they differ.
+// Show a step and coupling the server already applied (set by another page, a script, or the
+// server's defaults after a restart): UI, commanded and applied state all follow the server.
+function adoptFrontEndFromServer(chKey, nibble) {
+  const fe = frontEndState[chKey];
+  const step = nibble & 3;
+  const label = Object.keys(FRONTEND_STEPS).find((k) => FRONTEND_STEPS[k].mux === step) || FRONTEND_DEFAULT_LABEL;
+  const ac = (nibble & 4) !== 0;
+  const controls = frontEndControls(chKey);
+  if (controls.scale) {
+    controls.scale.value = label;
+  }
+  if (controls.coupling) {
+    controls.coupling.classList.toggle("active", ac);
+    controls.coupling.setAttribute("aria-pressed", ac ? "true" : "false");
+  }
+  fe.label = label;
+  fe.appliedLabel = label;
+  fe.ac = ac;
+  fe.pending = false;
+  recomputeFrontEndConversion();
+}
+
+// Called with every server STATUS. The server is the source of truth for the front end, as it is
+// for the rate and N: a page sends its own step and coupling only after the user changes them on
+// that page, and re-sends (every 1.5 s at most) only until the server reports them. Otherwise the
+// page shows what the server reports. Before this (to v0.72's page) a page pushed its own state
+// whenever they differed, so two pages with different scaling would overwrite each other.
 function syncFrontEndFromStatus(status) {
   if (!status || !Number.isFinite(status.frontend) || (status.frontend & FRONTEND_STATUS_VALID) === 0) {
     return;
@@ -3243,19 +3272,28 @@ function syncFrontEndFromStatus(status) {
   const word = status.frontend & 0x77;
   const now = frontEndNowMs();
   confirmFrontEndFromStatus(status, now);
-  if (now - frontEndLastResendMs <= 1500) {
-    return;
-  }
+  let adopted = false;
   ["ch1", "ch2"].forEach((chKey) => {
-    const mask = chKey === "ch2" ? 0x70 : 0x07;
-    if ((word & mask) !== frontEndExpectedWord(chKey)) {
-      frontEndLastResendMs = now;
-      if (!frontEndState[chKey].pending) {
-        frontEndBeginTransition(chKey);
-      }
-      sendFrontEnd(chKey);
+    const fe = frontEndState[chKey];
+    const shift = chKey === "ch2" ? 4 : 0;
+    const serverNibble = (word >> shift) & 7;
+    if (serverNibble === frontEndExpectedWord(chKey) >> shift) {
+      fe.userChanged = false;
+      return;
     }
+    if (fe.userChanged) {
+      if (now - fe.lastSendMs > 1500) {
+        fe.lastSendMs = now;
+        sendFrontEnd(chKey);
+      }
+      return;
+    }
+    adoptFrontEndFromServer(chKey, serverNibble);
+    adopted = true;
   });
+  if (adopted) {
+    refreshConfig();
+  }
 }
 
 function setupFrontEndControls(chKey) {
