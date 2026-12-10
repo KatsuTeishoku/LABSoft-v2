@@ -56,10 +56,11 @@
 //            block is collected before the WebSocket thread or other programs run; a slow page then loses frames
 //            (drops), not blocks (overruns). --no-rt keeps the normal priority.
 //            Overload (a one-CPU Pi at 250 kHz, N 20 stopped answering on 11 Dec 2026 without a guard):
-//            --overload share (default, v0.75): keep real-time priority, but pause the capture thread for
-//              --overload-pause us (default 2000) after any 20 ms in which it used >= 90 % of the CPU.
-//            --overload drop (v0.74): drop real-time priority after 1 s at >= 80 % CPU or >= 5 % blocks lost,
-//              until the next rate/N change.  --overload off: no guard.
+//            --overload drop (default, v0.74): drop real-time priority after 1 s at >= 80 % CPU or >= 5 % blocks
+//              lost, until the next rate/N change; keeps ssh and the page responsive.
+//            --overload share (v0.75): keep real-time priority, but pause the capture thread for
+//              --overload-pause us (default 2000) after any 20 ms at >= 90 % CPU; loses fewer blocks, but the page
+//              gets ~20 frames/s and ssh can take minutes.  --overload off: no guard.
 //   At start the server reads the board model and the core clock from the firmware (the SPI clock is the core
 //   clock / an even divider) instead of assuming one per model, and warns if the core clock is allowed to change.
 // sudo ./rpi_adc_stream_web -T -H -K 20833333 -N 2000 -R 651042   (high-rate PWM pacing test)
@@ -117,7 +118,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.75"
+#define VERSION "0.76"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -2451,13 +2452,15 @@ static const char *cpu_affinity_arg = NULL;     /* NULL: every CPU except 0 */
 #define ONE_CORE_GUARD_CPU_PCT  80u     /* capture thread's share of the CPU over a window */
 #define ONE_CORE_GUARD_OVR_PCT  5u      /* overruns as % of the blocks expected in a window */
 #define ONE_CORE_GUARD_WINDOWS  2       /* windows in a row over a limit before real-time priority is dropped */
-/* v0.75: --overload share (default) keeps real-time priority and instead pauses the capture thread for
+/* v0.75: --overload share keeps real-time priority and instead pauses the capture thread for
  * --overload-pause us (default 2 ms) after any 20 ms in which it used >= 90 % of the CPU, so the WebSocket thread,
  * ssh and the rest of the Pi get at least about 9 % of the CPU while capture keeps the rest.
- * --overload drop is the v0.74 guard above; --overload off disables both. */
+ * --overload drop (default) is the v0.74 guard above; --overload off disables both. Tested 11 Dec 2026 at 250 kHz,
+ * N 20 on one CPU: share lost 1-2 % of blocks against 32 %, but sent the page about 20 frames/s against about 310
+ * and an ssh login took 25 s to over 2 min against 7-11 s, so drop is the default. */
 #define ONE_CORE_SHARE_WINDOW_NS 20000000ull
 #define ONE_CORE_SHARE_CPU_PCT  90u
-static int one_core_overload = 1;       /* 0: off, 1: share, 2: drop */
+static int one_core_overload = 2;       /* 0: off, 1: share, 2: drop (default) */
 static uint32_t one_core_pause_us = 2000u;
 static uint32_t one_core_pauses = 0;
 static int one_core_want = -1;          /* -1: auto (one CPU online), 0: --multi-core, 1: --one-core */
@@ -2852,7 +2855,7 @@ int main(int argc, char *argv[])
         if (strcmp(argv[args], "--overload") == 0 && args < argc - 1)   // --overload <share|drop|off>
         {
             const char *m = argv[++args];
-            one_core_overload = strcmp(m, "drop") == 0 ? 2 : strcmp(m, "off") == 0 ? 0 : 1;
+            one_core_overload = strcmp(m, "share") == 0 ? 1 : strcmp(m, "off") == 0 ? 0 : 2;
             continue;
         }
         if (strcmp(argv[args], "--overload-pause") == 0 && args < argc - 1)   // --overload-pause <us>
