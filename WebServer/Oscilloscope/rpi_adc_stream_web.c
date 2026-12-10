@@ -36,10 +36,12 @@
 //   -A <cpus>  CPUs the server runs on, e.g. 1-3 or 2,3 (default: every CPU except 0; -A all = no pinning).
 //            CPU 0 takes every hardware interrupt (USB gadget, SD card). Measured 6 Dec 2026 at 41.667 MHz with
 //            the page streaming: unpinned 75 overruns in 12 runs, pinned to 1-3 only 5.
-//   --rx-clear  -H: clear the SPI RX FIFO on every sample, as before v0.70 (loses a sample whenever the receive DMA
-//            is late). Default since v0.70: keep the FIFO and repair the partial word a late receive DMA reads, in every
-//            copy path. 10 Dec 2026, 10 s runs: 250 kHz 0 lost (--rx-clear 95), 266.7 kHz at 12.5 MHz 0 lost
-//            (--rx-clear ~1.3 per block). -Q always uses --rx-clear (it reads the raw blocks). --rx-keep = default.
+//   --rx-keep  -H, TEST ONLY: do not clear the SPI RX FIFO on every sample; repair the "first byte + zeros" partial
+//            word a late receive DMA reads. Keeps the sample count (250 kHz: 0 lost in 10 s against 95), but A1
+//            recordings on 10 Dec 2026 showed bytes mixed between neighbouring samples (about 1 spike in 20,000 at
+//            250 kHz, more mixes hidden where neighbours share bytes), which this repair does not catch. Default was
+//            this in v0.70; v0.71 restores the per-sample clear (--rx-clear, default): a late read loses the sample but
+//            never corrupts one. -Q always uses the clear.
 //            --dma-prio <0-15>: AXI priority + panic priority of DMA A/B/C (default 0).
 //            --rx-nowait: SPI RX DMA does not wait for SDRAM write responses. Neither changed the 250 kHz sample
 //            loss (task 1d, 10 Dec 2026: 38-60 vs 47-58 and 39-74 vs 68-92 lost per 10 s); kept for re-tests.
@@ -101,7 +103,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.70"
+#define VERSION "0.71"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -327,8 +329,8 @@ static int hw_rx_blocks = 3;
  * to collect each word (about 1.3 us at 250 kHz / 12.5 MHz); when it is later than that the word is wiped and one
  * sample is lost, though CS stays on time (task 1d, 10 Dec 2026). --rx-keep clears TX only: no word is wiped, but a
  * late channel B reads one partial word (first byte + zeros); adc_stream_ws merges it with the next word
- * (hw_dma_copy_repair), so no sample is lost or added. Default since v0.70 (every copy path); --rx-clear: old. */
-static int hw_rx_fifo_clear = 0;   /* v0.70: keep the RX FIFO and repair (default); --rx-clear: old per-sample clear */
+ * (hw_dma_copy_repair), so no sample is lost or added, but other byte mixes get through (A1, 10 Dec): test only. */
+static int hw_rx_fifo_clear = 1;   /* v0.71: per-sample clear again (default); --rx-keep: keep + repair (test only) */
 /* --dma-prio <0-15>: AXI priority and panic priority of DMA channels A, B, C (DMA CS bits 16-23; default 0). */
 static uint32_t hw_dma_prio = 0;
 /* --rx-nowait (test): SPI RX CBs do not wait for each SDRAM write response (no DMA_WAIT_RESP). */
@@ -2563,12 +2565,12 @@ int main(int argc, char *argv[])
     printf("RPi ADC streamer v" VERSION "\n");
     while (argc > ++args)               // Process command-line args
     {
-        if (strcmp(argv[args], "--rx-keep") == 0)    // --rx-keep: keep RX FIFO + repair (default since v0.70)
+        if (strcmp(argv[args], "--rx-keep") == 0)    // --rx-keep: keep RX FIFO + repair (test only, byte mixes)
         {
             hw_rx_fifo_clear = 0;
             continue;
         }
-        if (strcmp(argv[args], "--rx-clear") == 0)   // --rx-clear: old per-sample RX FIFO clear (loses samples)
+        if (strcmp(argv[args], "--rx-clear") == 0)   // --rx-clear: per-sample RX FIFO clear (default)
         {
             hw_rx_fifo_clear = 1;
             continue;
@@ -2885,8 +2887,8 @@ int main(int argc, char *argv[])
     if (hw_dma || hw_pwm_hybrid || testmode)
         pwm_log_config(sample_rate);
     if (hw_dma)
-        printf("SPI RX FIFO: %s; DMA priority %u\n", hw_rx_fifo_clear ? "cleared every sample (--rx-clear)"
-                                                      : "kept between samples, partial words repaired", hw_dma_prio);
+        printf("SPI RX FIFO: %s; DMA priority %u\n", hw_rx_fifo_clear ? "cleared every sample"
+                                                      : "kept between samples, partial words repaired (--rx-keep, test only)", hw_dma_prio);
     if (hw_dma && hw_rx_nowait)
         printf("SPI RX DMA: no write-response wait (--rx-nowait)\n");
     if (hw_dma && sample_rate >= LAB_TARGET_SAMPLE_RATE_HZ &&
