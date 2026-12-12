@@ -15,6 +15,7 @@ WebServer/FunctionGenerator/rpi_fg_sim
 
 # Editor / OS
 .vscode/
+.cursor/
 .idea/
 .DS_Store
 Thumbs.db
