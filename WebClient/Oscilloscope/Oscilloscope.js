@@ -2343,7 +2343,9 @@ function ingestWebSocketFrame(arrayBuffer) {
   }
 
   adcBitShift = readAdcShiftFromFrame(frameView);
-  const packetCount = frameView.getUint32(8, false);
+  // Never read past the frame: a header count larger than the bytes received (cut-off or bad frame)
+  // made getUint32 throw a RangeError inside the message handler.
+  const packetCount = Math.min(frameView.getUint32(8, false), Math.floor((frameView.byteLength - 16) / 4));
   const configuredAcquisitionCount = getAcquisitionSampleCount();
   const nominalRenderCount = Math.min(packetCount, configuredAcquisitionCount, getVisibleSampleCount());
   const renderCount = getDisplayRenderCount(nominalRenderCount);

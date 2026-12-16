@@ -215,11 +215,11 @@ void ad9833_update(ad9833_t *d)
         fw = 0x0FFFFFFF;
     d->freq_actual = fw * d->mclk_hz / TWO_POW_28;
 
-    /* LABSoft v1 AD9833::phase: (fmod(degrees, 360) * 4096) / (2 * pi), then the low 12 bits. */
+    /* Phase word: 4096 steps per turn (datasheet: phase shift = 2 pi / 4096 x PHASEREG), so degrees x 4096 / 360,
+       rounded. LABSoft v1 AD9833::phase divided degrees by 2 pi instead of 360, which set 90 deg to word 1327
+       (116.6 deg) and wrapped above about 9 deg; changed 16 Dec 2026 (Claude Duet review). */
     double wrapped = fmod(d->phase_deg, 360.0);
-    double scaled = (wrapped * 4096.0) / (2.0 * 3.141592653);
-    uint16_t pw = (uint16_t)scaled;
-    pw &= 0x0FFF;
+    uint16_t pw = (uint16_t)((uint32_t)(wrapped * 4096.0 / 360.0 + 0.5) & 0x0FFFu);
 
     /*
      * v1 AD9833::frequency with B28 left off:

@@ -251,7 +251,8 @@ static uint32_t mono_us(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint32_t)(t.tv_sec * 1000000L + t.tv_nsec / 1000L);
+    /* 64-bit: long is 32 bits on the 32-bit Pi OS, and tv_sec * 1e6 overflowed it after 36 min of uptime. */
+    return (uint32_t)((uint64_t)t.tv_sec * 1000000u + (uint64_t)(t.tv_nsec / 1000L));
 }
 static const struct lws_protocols *fg_proto;
 
@@ -376,10 +377,12 @@ int fg_hw_open(double mclk_hz, int baud_hz, double start_hz)
         uint64_t sum_us = 0;
         const int samples = 30;
         int i;
+        /* Same six SPI words per update as a running output, but with the output kept off (RESET held):
+           the timing is the same, and nothing connected to SG_OUT sees about 60 ms of sine/triangle at start-up. */
+        ad9833_set_enabled(&dev, 0);
         for (i = 0; i < samples; i++) {
             uint32_t us;
             ad9833_set_wave(&dev, (i & 1) ? AD9833_TRIANGLE : AD9833_SINE);
-            ad9833_set_enabled(&dev, 1);
             ad9833_update(&dev);
             us = ad9833_last_update_us();
             sum_us += us;

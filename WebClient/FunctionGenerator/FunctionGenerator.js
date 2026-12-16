@@ -89,7 +89,8 @@
     if (!value) {
       return NaN;
     }
-    const text = String(value).trim().toLowerCase().replace(/\s+/g, "");
+    /* "µs" / "μs" (micro sign or Greek mu) mean us; before, "5 µs" fell through to "s" and became 5 s. */
+    const text = String(value).trim().toLowerCase().replace(/\s+/g, "").replace(/[µμ]s/g, "us");
     const match = text.match(/-?\d+(\.\d+)?/);
     if (!match) {
       return NaN;
@@ -395,7 +396,17 @@
       } catch (err) {
         return;
       }
+      if (msg && msg.type === "fg.error") {
+        /* Show why the Pi refused (e.g. "function generator is not available" when GPIO did not open);
+           before, the page kept saying "Connected" and the Run button looked as if it worked. */
+        lastError = typeof msg.message === "string" && msg.message ? msg.message : "command rejected";
+      } else if (msg && msg.type === "fg.state") {
+        lastError = "";
+      }
       if (msg && (msg.type === "fg.state" || msg.type === "fg.error")) {
+        if (!sentAtMs) {
+          setStatus(ws.readyState === WebSocket.OPEN ? "Connected" : "Disconnected");
+        }
         if (sentAtMs) {
           lastRoundTripMs = performance.now() - sentAtMs;
           sentAtMs = 0;
@@ -412,10 +423,10 @@
     });
 
     ws.addEventListener("close", function () {
-      setStatus("Disconnected");
-      if (ws === socket) {
-        ws = null;
+      if (ws !== socket) {
+        return;     /* an old socket closing after a new one opened: the page is still connected */
       }
+      ws = null;
       setStatus("Disconnected · reconnecting…");
       scheduleReconnect();
     });

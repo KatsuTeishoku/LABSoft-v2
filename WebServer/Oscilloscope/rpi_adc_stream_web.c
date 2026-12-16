@@ -118,7 +118,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.76"
+#define VERSION "0.77"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -550,8 +550,9 @@ enum {
  *   Reed relays (U9 = CH1, U10 = CH2): coil between +5 V and the GPIO pin, so the coil is
  *   energised (DC coupling) by driving the pin LOW and released (AC coupling, signal through
  *   the series capacitor) by turning the pin into a floating input. Never drive these pins high.
- * Pull-up/down registers are deliberately left alone (gpio_pull() in rpi_dma_utils.c does not
- * address the right pin).
+ * Pull-up/down registers are deliberately left alone. (Until 16 Dec 2026 gpio_pull() in rpi_dma_utils.c
+ * shifted the pin number instead of 1, so setting the SPI pins also changed the pulls of GPIO12-14,
+ * including this CH1 relay pin; GPIO15 never was touched.)
  */
 #define FE_CHANNELS     2
 #define FE_MUX_STEPS    4
@@ -2282,14 +2283,26 @@ int ws_start(int port)
     if (!ws_ctx)
         return 0;
     ws_running = 1;
-    if (pthread_create(&ws_thread, NULL, ws_service_loop, NULL) != 0)
     {
-        ws_running = 0;
-        lws_context_destroy(ws_ctx);
-        ws_ctx = NULL;
-        return 0;
+        /* The WebSocket thread must never run terminate(): ws_stop() would then wait 1 s for the thread it is
+         * running on, and the CSV close would be skipped. Block Ctrl+C / SIGTERM in the new thread (it inherits
+         * the mask), so the kernel delivers them to the capture thread. */
+        sigset_t block, old;
+        int rc;
+
+        sigemptyset(&block);
+        sigaddset(&block, SIGINT);
+        sigaddset(&block, SIGTERM);
+        pthread_sigmask(SIG_BLOCK, &block, &old);
+        rc = pthread_create(&ws_thread, NULL, ws_service_loop, NULL);
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+        if (rc == 0)
+            return 1;
     }
-    return 1;
+    ws_running = 0;
+    lws_context_destroy(ws_ctx);
+    ws_ctx = NULL;
+    return 0;
 }
 
 /* Stops the WebSocket thread before the process exits. Ctrl+C must not depend on

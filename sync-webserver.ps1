@@ -3,21 +3,32 @@
   Copies the Raspberry Pi WebServer source (over the Samba share) into WebServer/Oscilloscope/ in this repo.
 
 .DESCRIPTION
-  The Pi is where WebServer code is edited. This mirrors it into the repo so it can be
-  committed and pushed from the PC. It does NOT commit or push; review `git status` first.
+  OLD FLOW, kept for reference. Since Dec 2026 WebServer code is edited on the PC, committed, and
+  delivered to the Pi with `git pull --ff-only`. Running this now would /MIR the Pi's (possibly older)
+  copy over the repo's WebServer/Oscilloscope/ and delete files the Pi does not have, so a real copy
+  needs -Force. -DryRun only lists what would change.
+
+  Original purpose: mirror the Pi's WebServer source into the repo so it can be committed from the PC.
+  It does NOT commit or push; review `git status` first.
 
   Compiled binaries, .exe files, PDFs, and the Pi's own .git/.vscode folders are skipped.
   /MIR makes WebServer/Oscilloscope/ match the Pi exactly, so do not edit WebServer/Oscilloscope/ on the PC.
 
 .EXAMPLE
-  .\sync-webserver.ps1
-  .\sync-webserver.ps1 -Source "Z:\test\websockets"
   .\sync-webserver.ps1 -DryRun
+  .\sync-webserver.ps1 -Force
+  .\sync-webserver.ps1 -Source "Z:\test\websockets" -Force
 #>
 param(
     [string]$Source = "Z:\test\websockets",
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Force
 )
+
+if (-not $DryRun -and -not $Force) {
+    Write-Error "This overwrites WebServer\Oscilloscope with the Pi's copy (old flow; the Pi now gets code by git pull). Use -DryRun to see what would change, or -Force to copy anyway."
+    exit 1
+}
 
 $dest = Join-Path $PSScriptRoot "WebServer\Oscilloscope"
 
@@ -45,5 +56,5 @@ if ($DryRun) { Write-Host "Dry run only; nothing was changed." -ForegroundColor 
 git -C $PSScriptRoot status --short -- WebServer/Oscilloscope
 Write-Host ""
 Write-Host "Review the changes above, then:" -ForegroundColor Cyan
-Write-Host "  git add -A; git commit -m `"Update WebServer from Pi`"; git push"
+Write-Host "  git add -- WebServer/Oscilloscope; git commit -m `"Update WebServer from Pi`""
 exit 0

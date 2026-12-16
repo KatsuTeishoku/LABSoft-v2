@@ -136,7 +136,7 @@ void gpio_pull(int pin, int pull)
 
     *REG32(gpio_regs, GPIO_GPPUD) = pull;
     usleep(2);
-    *reg = pin << (pin % 32);
+    *reg = 1u << (pin % 32);    /* was pin << (pin % 32), which clocked the pull into the wrong pins (e.g. SCLK 11 -> 11, 12, 14) */
     usleep(2);
     *REG32(gpio_regs, GPIO_GPPUD) = 0;
     *reg = 0;
