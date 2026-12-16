@@ -343,13 +343,11 @@
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return;
     }
+    /* Restore the wave type and frequency only. Run/Stop is never re-sent: after a server restart the output stays
+       off until Run is clicked (user's choice, 16 Dec 2026), and after a short network drop the server's own
+       Run/Stop state is kept. The fg.state replies set the Run button to what the Pi really does. */
     sendCommand({ cmd: "fg.setWaveType", channel: CHANNEL, waveType: state.waveType });
     sendCommand({ cmd: "fg.setFrequency", channel: CHANNEL, frequency: state.frequency });
-    if (state.enabled) {
-      sendCommand({ cmd: "fg.run", channel: CHANNEL });
-    } else {
-      sendCommand({ cmd: "fg.stop", channel: CHANNEL });
-    }
   }
 
   function connectWebSocket() {
@@ -594,14 +592,12 @@
 
   if (runButton) {
     runButton.addEventListener("click", function () {
-      if (state.enabled) {
-        state.enabled = false;
+      /* Change the button only when the command was sent: a click while disconnected is not replayed later
+         (the output must stay off until Run reaches the Pi), so the button must not show "Stop" for it. */
+      const run = !state.enabled;
+      if (sendCommand({ cmd: run ? "fg.run" : "fg.stop", channel: CHANNEL })) {
+        state.enabled = run;
         updateRunButton();
-        sendCommand({ cmd: "fg.stop", channel: CHANNEL });
-      } else {
-        state.enabled = true;
-        updateRunButton();
-        sendCommand({ cmd: "fg.run", channel: CHANNEL });
       }
     });
   }
