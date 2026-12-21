@@ -392,6 +392,7 @@ function applySpiClockSelectionFromUi() {
     const hz = parseInt(raw, 10);
     window.LABSOFT_SPI_CLOCK_HZ = Number.isFinite(hz) && hz > 0 ? hz : 0;
   }
+  requestServerSpiClock(window.LABSOFT_SPI_CLOCK_HZ);
   syncSamplingRateFieldLimits();
   if (acquisitionControls.rate && document.activeElement !== acquisitionControls.rate) {
     const parsed = parseSamplingRate(acquisitionControls.rate.value);
@@ -979,14 +980,35 @@ function getTheoreticalAdcsBps(appliedRateHz, sampleCount) {
 
 const WS_FEAT_RNDIS = 0x80;
 const WS_FEAT_SPI_CLOCK = 0x200; // v0.78+: STATUS carries the server's SPI clock (-K)
+const WS_FEAT_SPI_SET = 0x400; // v0.79+: the server accepts an SPI clock from the page (not with -Z)
+const SPI_CLOCK_PENDING_MS = 4000;
+let spiClockPending = { hz: 0, at: 0 };
 
-// Follow the Pi's SPI clock. The menu only sets the page's rate limit; the Pi's -K is the real clock,
-// so while a v0.78+ server reports it, show it and lock the menu (changing it would not reach the Pi).
-function syncSpiClockFromServer(spiHz) {
+// Ask the Pi to change its SPI clock (v0.79+ without -Z). Older servers keep the menu as a page-only limit.
+function requestServerSpiClock(hz) {
+  if (!(hz > 0) || !(serverMetrics.features & WS_FEAT_SPI_SET)) {
+    return;
+  }
+  if (typeof window.LABSOFT_setSpiClock === "function" && window.LABSOFT_setSpiClock(hz)) {
+    spiClockPending = { hz, at: Date.now() };
+  }
+}
+
+// Follow the Pi's SPI clock (v0.78+). If the Pi accepts changes (v0.79+, no -Z) the menu stays usable and
+// sends the choice to the Pi; otherwise it is locked, because a change would not reach the Pi.
+function syncSpiClockFromServer(spiHz, canSet) {
   const select = acquisitionControls.spiClock;
   const hz = Math.round(Number(spiHz) || 0);
   if (!select || !(hz > 0)) {
     return;
+  }
+  if (spiClockPending.hz > 0) {
+    // Keep the user's choice on screen until the Pi reports it (or gives up), so the menu does not jump back.
+    if (hz === spiClockPending.hz || Date.now() - spiClockPending.at > SPI_CLOCK_PENDING_MS) {
+      spiClockPending = { hz: 0, at: 0 };
+    } else {
+      return;
+    }
   }
   const value = String(hz);
   if (!Array.from(select.options).some((opt) => opt.value === value)) {
@@ -998,10 +1020,14 @@ function syncSpiClockFromServer(spiHz) {
   if (select.value !== value) {
     select.value = value;
   }
+  const changed = window.LABSOFT_SPI_CLOCK_HZ !== hz;
   window.LABSOFT_SPI_CLOCK_HZ = hz;
-  if (!select.disabled) {
-    select.disabled = true;
-    select.title = "Set by the Pi (server -K). Restart the server with another -K to change it.";
+  select.disabled = !canSet;
+  select.title = canSet
+    ? "The Pi's SPI clock. Changing it restarts the capture on the Pi at the new clock."
+    : "Set by the Pi (server -K, locked by -Z or an older server). Restart the server to change it.";
+  if (changed) {
+    syncSamplingRateFieldLimits();
   }
 }
 
@@ -1218,7 +1244,7 @@ function ingestServerStatus(status) {
   serverMetrics.maxSamps = status.maxSamps || 0;
   serverMetrics.features = status.features || 0;
   if (serverMetrics.features & WS_FEAT_SPI_CLOCK) {
-    syncSpiClockFromServer(status.spiHz);
+    syncSpiClockFromServer(status.spiHz, !!(serverMetrics.features & WS_FEAT_SPI_SET));
   }
   if (serverMetrics.features & WS_FEAT_RNDIS) {
     serverMetrics.rndisTxBps = status.rndisTxBps || 0;

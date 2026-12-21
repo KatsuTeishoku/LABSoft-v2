@@ -28,6 +28,7 @@ const (
 	ctrlStatusOpcode = 5
 	ctrlMetrics      = 6
 	ctrlFrontend     = 7 // sample_rate = channel, sample_count = mux step, flags bit0 = AC
+	ctrlSpiClock     = 8 // sample_rate = new SPI clock in Hz (v0.79+)
 
 	ctrlFlagDMA     = 0x2
 	ctrlFlagWantACK = 0x8
@@ -161,6 +162,20 @@ func main() {
 			flags = 1
 		}
 		_ = sendCtrl(ctrlFrontend, uint32(channel), uint32(step), flags)
+		return true
+	}))
+
+	// LABSOFT_setSpiClock(hz): asks the Pi (v0.79+) to change its SPI clock. Returns false if the
+	// socket is closed. The Pi reports the clock it applied in the next STATUS (spiHz).
+	js.Global().Set("LABSOFT_setSpiClock", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) < 1 || !socketReady() {
+			return false
+		}
+		hz := args[0].Int()
+		if hz <= 0 {
+			return false
+		}
+		_ = sendCtrl(ctrlSpiClock, uint32(hz), 0, 0)
 		return true
 	}))
 

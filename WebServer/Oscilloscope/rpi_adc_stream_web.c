@@ -90,6 +90,10 @@
 //           v0.62+: trailing rndis_tx_bps + rndis_rx_bps (WS_FEAT_RNDIS, Pi net stats)
 //           v0.67+: trailing frontend word (WS_FEAT_FRONTEND, see below)
 //           v0.78+: trailing spi_hz, the SPI clock in use (WS_FEAT_SPI_CLOCK), so the page's SPI menu follows -K
+//   SPI_CLOCK (opcode 8, client -> server, v0.79+): sample_rate = new SPI clock in Hz. The capture stops, SPI is
+//           re-initialised, the hardware max rate and (with -H) the decode shift J are found again for the new
+//           clock, the last requested rate is re-applied within the new max, and the capture restarts.
+//           Ignored with -Z (WS_FEAT_SPI_SET is then not advertised).
 //   FRONTEND (opcode 7, client -> server): oscilloscope analog front end, one channel per frame
 //           sample_rate = channel (0 = CH1, 1 = CH2)
 //           sample_count = DG409 mux step 0..3 (total input-to-ADC gain x2, x0.5, x0.25, x0.125)
@@ -119,7 +123,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.78"
+#define VERSION "0.79"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -483,6 +487,7 @@ int fifo_fd;
 #define WS_FEAT_RNDIS           0x80u   /* STATUS has rndis_tx_bps + rndis_rx_bps */
 #define WS_FEAT_FRONTEND        0x100u  /* STATUS has frontend word; FRONTEND opcode accepted */
 #define WS_FEAT_SPI_CLOCK       0x200u  /* STATUS has spi_hz (v0.78+) */
+#define WS_FEAT_SPI_SET         0x400u  /* SPI_CLOCK opcode accepted (v0.79+; not with -Z) */
 #define WS_STATUS_FLAG_DMA      0x2u
 #define WS_STATUS_FLAG_SINGLE   0x4u
 #define WS_STATUS_FLAG_PWM_HYBRID 0x8u
@@ -543,7 +548,8 @@ enum {
     WS_CTRL_RTT = 4,
     WS_CTRL_STATUS = 5,
     WS_CTRL_METRICS = 6,  /* client -> server: decode/render timing for last ADCS frame */
-    WS_CTRL_FRONTEND = 7  /* client -> server: channel coupling + DG409 gain step */
+    WS_CTRL_FRONTEND = 7, /* client -> server: channel coupling + DG409 gain step */
+    WS_CTRL_SPI_CLOCK = 8 /* client -> server: new SPI clock in Hz (v0.79+) */
 };
 
 /*
@@ -629,9 +635,12 @@ static uint32_t ws_next_flags;
 static uint32_t ws_last_rtt_1e4_ms;
 static uint32_t ws_exec_times[MAX_SAMPS];
 static int ws_mode_pending;
+static int ws_spi_pending;            /* SPI_CLOCK from the page, applied by the capture loop */
+static uint32_t ws_next_spi_hz;
 static int ws_next_single;
 static int ws_next_pwm_hybrid;
 static uint32_t ws_requested_rate;   /* last SET request (may exceed HW max) */
+static int ws_client_rate_set;       /* a page has sent a rate (v0.79: an SPI change re-applies it, else -R) */
 static uint32_t ws_achieved_rate;     /* measured from last completed batch */
 
 /* Thesis data-gathering CSV (-M 1|2|3|4, optional -E path) */
@@ -1660,6 +1669,8 @@ static void ws_apply_settings_now(uint32_t rate, uint32_t count, uint32_t flags,
             uint32_t applied = ws_clamp_applied_rate(rate);
 
             ws_requested_rate = rate;
+            if (from_client)
+                ws_client_rate_set = 1;
             if (applied != sample_rate)
                 rate_changed = 1;
             sample_rate = applied;
@@ -1964,7 +1975,8 @@ static void ws_fill_status(WS_STATUS_FRAME *st)
     st->max_samps = htonl(MAX_SAMPS);
     st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS |
                          WS_FEAT_SINGLE_DEFAULT | WS_FEAT_PWM_HYBRID | WS_FEAT_METRICS |
-                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS | WS_FEAT_FRONTEND | WS_FEAT_SPI_CLOCK);
+                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS | WS_FEAT_FRONTEND | WS_FEAT_SPI_CLOCK |
+                         (rate_locked ? 0u : WS_FEAT_SPI_SET));
     st->frontend = htonl(fe_status_word());
     st->spi_hz = htonl(spi_freq_actual);
     st->requested_rate = htonl(ws_requested_rate);
@@ -2048,6 +2060,20 @@ static void ws_handle_control_frame(struct lws *wsi, WS_CLIENT_STATE *ps,
             pthread_mutex_lock(&ws_ctrl_mu);
             ws_last_rtt_1e4_ms = rate;
             pthread_mutex_unlock(&ws_ctrl_mu);
+            break;
+        case WS_CTRL_SPI_CLOCK:
+            if (rate_locked)
+                fprintf(stderr, "SPI clock %u Hz from the page ignored (-Z locks the settings)\n", rate);
+            else if (rate >= MIN_SPI_FREQ_HZ)
+            {
+                pthread_mutex_lock(&ws_ctrl_mu);
+                ws_next_spi_hz = rate;
+                ws_spi_pending = 1;
+                pthread_mutex_unlock(&ws_ctrl_mu);
+            }
+            if (ps)
+                ps->need_status = 1;
+            lws_callback_on_writable(wsi);
             break;
         case WS_CTRL_FRONTEND:
             fe_handle_frame(rate, count, flags);
@@ -2826,6 +2852,39 @@ static void adc_shift_calibrate(void)
            adc_bit_shift == table ? "; the SPI-clock table agrees" : "; the SPI-clock table says otherwise");
 }
 
+/* SPI_CLOCK from the page (v0.79): new clock, its max rate, its decode shift and the last requested rate.
+ * Called by the capture loop with the capture stopped. */
+static void ws_apply_spi_clock(uint32_t hz)
+{
+    uint32_t old = spi_freq_actual, req;
+    int f;
+
+    spi_freq_hz = clamp_spi_freq_hz(hz);
+    f = init_spi((int)spi_freq_hz);
+    spi_freq_actual = (uint32_t)f;
+    hw_max_sample_rate = hw_compute_max_rate(spi_freq_actual);
+    pthread_mutex_lock(&ws_ctrl_mu);
+    /* The page's last request, or else the -R given at start (it may have been clamped at the old clock). */
+    req = ws_client_rate_set ? ws_requested_rate : (cli_sample_rate ? cli_sample_rate : sample_rate);
+    if (!req)
+        req = sample_rate;
+    sample_rate = ws_clamp_applied_rate(req);
+    ws_next_sample_rate = sample_rate;
+    pthread_mutex_unlock(&ws_ctrl_mu);
+    pwm_apply_sample_rate(sample_rate);
+    printf("SPI clock set by the page: %u -> %u Hz (hw max dual-sample rate %u Hz, rate %u Hz)\n",
+           old, spi_freq_actual, hw_max_sample_rate, sample_rate);
+    if (spi_freq_actual > 26000000u && spi_freq_actual < 35000000u)
+        fprintf(stderr, "Note: SPI %u Hz: 31.25 MHz was not decodable on this board (5 Dec 2026).\n",
+                spi_freq_actual);
+    if (adc_bit_shift_set)
+        printf("ADC decode shift J=%u kept (-J)\n", adc_bit_shift);
+    else if (hw_dma)
+        adc_shift_calibrate();
+    else
+        adc_bit_shift = adc_shift_for_clock(spi_freq_actual);
+}
+
 int main(int argc, char *argv[])
 {
     int args=0, f;
@@ -3437,6 +3496,8 @@ int main(int argc, char *argv[])
             int mode_pending = 0;
             int next_single = 0;
             int next_pwm_hybrid = 0;
+            int spi_pending = 0;
+            uint32_t next_spi_hz = 0;
 
             pthread_mutex_lock(&ws_ctrl_mu);
             if (ws_ctrl_pending)
@@ -3445,6 +3506,13 @@ int main(int argc, char *argv[])
                 next_count = ws_next_sample_count;
                 next_flags = ws_next_flags;
                 ws_ctrl_pending = 0;
+                need_restart = 1;
+            }
+            if (ws_spi_pending)
+            {
+                spi_pending = 1;
+                next_spi_hz = ws_next_spi_hz;
+                ws_spi_pending = 0;
                 need_restart = 1;
             }
             if (ws_mode_pending)
@@ -3483,6 +3551,15 @@ int main(int argc, char *argv[])
                         ws_single = 0;
                         ws_pwm_hybrid = 0;
                     }
+                }
+                if (spi_pending && clamp_spi_freq_hz(next_spi_hz) != spi_freq_actual)
+                {
+                    if (ws_active)
+                    {
+                        adc_stream_stop();      /* the restart below starts it on the new clock */
+                        ws_active = 0;
+                    }
+                    ws_apply_spi_clock(next_spi_hz);
                 }
                 if (sample_rate > 0)
                     pwm_apply_sample_rate(sample_rate);
