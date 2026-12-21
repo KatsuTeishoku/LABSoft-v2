@@ -99,7 +99,8 @@ body {
     color: var(--ui-menu-link);
     text-align: center;
     display: inline-block;
-    font-size: calc(0.85em * var(--scope-scale));
+    /* 90% of the "Channel 1" heading size (also set in the min-width: 961px block) */
+    font-size: calc(var(--scope-control-title-size) * 0.9);
     font-weight: 500;
     cursor: pointer;
     padding: 1px 3px;
@@ -1082,3 +1083,145 @@ body {
     }
 }
 
+
+/* Vertical spacing only (wide screens): the free height of each control panel is shared out
+   above and below its labels, so the controls spread to the bottom of the panel at any window
+   height. Fonts, widths and field sizes are unchanged. */
+@media (min-width: 961px) {
+    /* the control column's height is split between the two panel rows (about 47 : 53), with the
+       "Horizontal" and "Trigger" headings in a row between them */
+    .parent {
+        grid-template-rows: auto auto minmax(min-content, 9fr) auto minmax(0, 10fr);
+    }
+
+    .Oscilloscope_Canvas {
+        grid-row: 3 / span 3;
+    }
+
+    .Horizontal_Offset_text,
+    .Trigger_text {
+        display: block;
+        grid-row: 4;
+        text-align: center;
+        font-size: var(--scope-control-label-size);
+        color: var(--ui-text);
+        padding: calc(6px * var(--scope-scale)) 0 calc(2px * var(--scope-scale));
+    }
+
+    .Horizontal_Offset_text {
+        grid-column: 10;
+    }
+
+    .Trigger_text {
+        grid-column: 11 / span 2;
+    }
+
+    .Horizontal_Offset_buttons,
+    .Trigger_Buttons {
+        grid-row: 5;
+    }
+
+    .channel_1_buttons > p,
+    .channel_2_buttons > p,
+    .Horizontal_Offset_buttons > p {
+        margin-top: auto;
+        margin-bottom: auto;
+    }
+
+    /* fonts as in the reference layout: large plain labels in the channel and run panels,
+       small plain titles, field-size plain labels in the Horizontal and Trigger panels */
+    .channel_1_buttons > p,
+    .channel_2_buttons > p,
+    .run_buttons > p {
+        font-size: calc(1.35rem * var(--scope-scale));
+        font-weight: 400;
+    }
+
+    .channel_1_text,
+    .channel_2_text,
+    .Horizontal_Offset_text,
+    .Trigger_text {
+        font-size: calc(1.3rem * var(--scope-scale));
+        font-weight: 400;
+    }
+
+    /* Home / Workspace / Settings / Help tabs: 90% of the "Channel 1" heading (1.3rem) */
+    .menu1 > a {
+        font-size: calc(1.17rem * var(--scope-scale));
+    }
+
+    .Horizontal_Offset_buttons > p,
+    .Horizontal_Offset_buttons > p:first-child,
+    .Horizontal_Offset_buttons .time_per_div_label,
+    .Trigger_Buttons .trigger_controls_grid > div > p,
+    .Trigger_Buttons .trigger_level_label {
+        font-size: calc(1.15rem * var(--scope-scale));
+        font-weight: 400;
+        white-space: normal;
+        overflow: visible;
+    }
+
+    /* larger text on the buttons and dropdowns */
+    .channel_1_buttons .channel_enable_btn,
+    .channel_2_buttons .channel_enable_btn {
+        font-size: calc(1.35rem * var(--scope-scale));
+        white-space: normal;
+        padding-left: calc(2px * var(--scope-scale));
+        padding-right: calc(2px * var(--scope-scale));
+    }
+
+    .run_buttons .scope_run_btn {
+        font-size: calc(1.55rem * var(--scope-scale));
+    }
+
+    .channel_1_buttons select,
+    .channel_2_buttons select,
+    .run_buttons select,
+    .Horizontal_Offset_buttons select,
+    .Trigger_Buttons select {
+        font-size: calc(1.35rem * var(--scope-scale));
+        padding-left: calc(2px * var(--scope-scale));
+        padding-right: 0;
+    }
+
+    .channel_1_buttons .scope_field,
+    .channel_2_buttons .scope_field,
+    .Horizontal_Offset_buttons .scope_field,
+    .Trigger_Buttons .scope_field,
+    .Trigger_Buttons #Trigger_Level {
+        font-size: calc(1.25rem * var(--scope-scale));
+    }
+
+    .Trigger_Buttons .trigger_status {
+        font-size: calc(17px * var(--scope-scale));
+    }
+
+    /* Run: Single, Stop, Mode and its menu stacked at the top; the panel ends after the menu */
+    .run_buttons {
+        align-self: start;
+        overflow: visible;
+    }
+
+    .run_buttons > p {
+        margin: calc(14px * var(--scope-scale)) 0 calc(10px * var(--scope-scale));
+    }
+
+    .Trigger_Buttons {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .Trigger_Buttons .trigger_controls_grid {
+        flex: 1 1 auto;
+    }
+
+    .Trigger_Buttons .trigger_controls_grid > div {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .Trigger_Buttons .trigger_controls_grid > div > p {
+        margin-top: auto;
+        margin-bottom: auto;
+    }
+}
