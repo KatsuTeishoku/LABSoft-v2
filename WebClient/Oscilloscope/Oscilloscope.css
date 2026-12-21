@@ -1224,4 +1224,9 @@ body {
         margin-top: auto;
         margin-bottom: auto;
     }
+
+    /* Mode and Level start at the same height; the free space is shared out below them */
+    .Trigger_Buttons .trigger_controls_grid > div > p:first-child {
+        margin-top: calc(10px * var(--scope-scale));
+    }
 }
