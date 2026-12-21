@@ -89,6 +89,7 @@
 //           v0.58+: trailing requested_rate + achieved_rate (WS_FEAT_RATE_DETAIL)
 //           v0.62+: trailing rndis_tx_bps + rndis_rx_bps (WS_FEAT_RNDIS, Pi net stats)
 //           v0.67+: trailing frontend word (WS_FEAT_FRONTEND, see below)
+//           v0.78+: trailing spi_hz, the SPI clock in use (WS_FEAT_SPI_CLOCK), so the page's SPI menu follows -K
 //   FRONTEND (opcode 7, client -> server): oscilloscope analog front end, one channel per frame
 //           sample_rate = channel (0 = CH1, 1 = CH2)
 //           sample_count = DG409 mux step 0..3 (total input-to-ADC gain x2, x0.5, x0.25, x0.125)
@@ -118,7 +119,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.77"
+#define VERSION "0.78"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -481,6 +482,7 @@ int fifo_fd;
 #define WS_FEAT_RATE_DETAIL     0x40u   /* STATUS has requested_rate + achieved_rate */
 #define WS_FEAT_RNDIS           0x80u   /* STATUS has rndis_tx_bps + rndis_rx_bps */
 #define WS_FEAT_FRONTEND        0x100u  /* STATUS has frontend word; FRONTEND opcode accepted */
+#define WS_FEAT_SPI_CLOCK       0x200u  /* STATUS has spi_hz (v0.78+) */
 #define WS_STATUS_FLAG_DMA      0x2u
 #define WS_STATUS_FLAG_SINGLE   0x4u
 #define WS_STATUS_FLAG_PWM_HYBRID 0x8u
@@ -531,6 +533,7 @@ typedef struct __attribute__((packed)) {
     uint32_t rndis_tx_bps;     /* server->client link bytes/s (usb0/eth TX, v0.62+) */
     uint32_t rndis_rx_bps;     /* client->server link bytes/s (usb0/eth RX, v0.62+) */
     uint32_t frontend;         /* applied front end state, see fe_status_word() (v0.67+) */
+    uint32_t spi_hz;           /* SPI clock in use, Hz (v0.78+, WS_FEAT_SPI_CLOCK) */
 } WS_STATUS_FRAME;
 
 enum {
@@ -1961,8 +1964,9 @@ static void ws_fill_status(WS_STATUS_FRAME *st)
     st->max_samps = htonl(MAX_SAMPS);
     st->features = htonl(WS_FEAT_TRAILER | WS_FEAT_RING | WS_FEAT_STATUS |
                          WS_FEAT_SINGLE_DEFAULT | WS_FEAT_PWM_HYBRID | WS_FEAT_METRICS |
-                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS | WS_FEAT_FRONTEND);
+                         WS_FEAT_RATE_DETAIL | WS_FEAT_RNDIS | WS_FEAT_FRONTEND | WS_FEAT_SPI_CLOCK);
     st->frontend = htonl(fe_status_word());
+    st->spi_hz = htonl(spi_freq_actual);
     st->requested_rate = htonl(ws_requested_rate);
     st->achieved_rate = htonl(ws_achieved_rate);
     net_update_rates();

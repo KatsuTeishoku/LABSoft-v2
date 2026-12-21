@@ -978,6 +978,32 @@ function getTheoreticalAdcsBps(appliedRateHz, sampleCount) {
 }
 
 const WS_FEAT_RNDIS = 0x80;
+const WS_FEAT_SPI_CLOCK = 0x200; // v0.78+: STATUS carries the server's SPI clock (-K)
+
+// Follow the Pi's SPI clock. The menu only sets the page's rate limit; the Pi's -K is the real clock,
+// so while a v0.78+ server reports it, show it and lock the menu (changing it would not reach the Pi).
+function syncSpiClockFromServer(spiHz) {
+  const select = acquisitionControls.spiClock;
+  const hz = Math.round(Number(spiHz) || 0);
+  if (!select || !(hz > 0)) {
+    return;
+  }
+  const value = String(hz);
+  if (!Array.from(select.options).some((opt) => opt.value === value)) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = `${(hz / 1e6).toFixed(3)} MHz`;
+    select.appendChild(opt);
+  }
+  if (select.value !== value) {
+    select.value = value;
+  }
+  window.LABSOFT_SPI_CLOCK_HZ = hz;
+  if (!select.disabled) {
+    select.disabled = true;
+    select.title = "Set by the Pi (server -K). Restart the server with another -K to change it.";
+  }
+}
 
 const serverMetrics = {
   appliedRate: 0,
@@ -1191,6 +1217,9 @@ function ingestServerStatus(status) {
   serverMetrics.maxRate = status.maxRate || 0;
   serverMetrics.maxSamps = status.maxSamps || 0;
   serverMetrics.features = status.features || 0;
+  if (serverMetrics.features & WS_FEAT_SPI_CLOCK) {
+    syncSpiClockFromServer(status.spiHz);
+  }
   if (serverMetrics.features & WS_FEAT_RNDIS) {
     serverMetrics.rndisTxBps = status.rndisTxBps || 0;
     serverMetrics.rndisRxBps = status.rndisRxBps || 0;

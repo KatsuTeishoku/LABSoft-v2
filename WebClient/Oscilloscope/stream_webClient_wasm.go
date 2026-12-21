@@ -34,10 +34,12 @@ const (
 
 	wsFeatRNDIS    = 0x80
 	wsFeatFrontend = 0x100
+	wsFeatSpiClock = 0x200
 
 	statusFrameSize         = 48
 	statusFrameRNDISSize    = 64
 	statusFrameFrontendSize = 68
+	statusFrameSpiClockSize = 72
 	trailerFrameSize        = 32
 )
 
@@ -526,6 +528,9 @@ func emitServerStatus(buf []byte) {
 	}
 	if len(buf) >= statusFrameFrontendSize && features&wsFeatFrontend != 0 {
 		status.Set("frontend", binary.BigEndian.Uint32(buf[64:68]))
+	}
+	if len(buf) >= statusFrameSpiClockSize && features&wsFeatSpiClock != 0 {
+		status.Set("spiHz", binary.BigEndian.Uint32(buf[68:72]))
 	}
 
 	ingest := js.Global().Get("ingestServerStatus")
