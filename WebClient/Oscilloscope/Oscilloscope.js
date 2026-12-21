@@ -1100,6 +1100,35 @@ function flushFrameUi() {
   }
 }
 
+// Keep the Sampling Rate box on what the Pi can capture (runs on every status frame). A rate above the Pi's
+// maximum (also one restored from saved settings) moves to the maximum; when the maximum changes (the SPI
+// clock changed), a rate that sat at the old maximum follows to the new one. Other rates stay.
+function followServerMaxRate(prevMax, newMax) {
+  const input = acquisitionControls.rate;
+  if (!input || document.activeElement === input) {
+    return;
+  }
+  // The typed number itself: parseSamplingRate() already caps at the maximum, which hid "500 kHz" at 12.5 MHz.
+  const text = String(input.value || "").trim().toLowerCase();
+  const num = parseFloat(text);
+  if (!(num > 0)) {
+    return;
+  }
+  const requested = Math.round(text.includes("mhz") ? num * 1e6 : text.includes("khz") ? num * 1e3 : num);
+  const maxChanged = prevMax > 0 && prevMax !== newMax;
+  const wasAtMax = maxChanged && Math.abs(requested - prevMax) <= Math.max(1, prevMax * 0.001);
+  if (requested <= newMax && !wasAtMax) {
+    return;
+  }
+  input.value = formatSamplingRate(newMax);
+  applyAcquisitionSettings();
+  saveAcquisitionSettings();
+  updateAcquisitionInfo();
+  if (!isStreamStopped()) {
+    scheduleStreamApply();
+  }
+}
+
 function syncAcquisitionUiFromServerStatus() {
   const rate = serverMetrics.appliedRate;
   const count = serverMetrics.appliedCount;
@@ -1289,6 +1318,9 @@ function ingestServerStatus(status) {
     if (needsSet) {
       applyStreamAcquisition();
     }
+  }
+  if (serverMetrics.maxRate > 0) {
+    followServerMaxRate(prevMaxRate, serverMetrics.maxRate);
   }
   if (prevMaxRate !== serverMetrics.maxRate && serverMetrics.maxRate > 0) {
     resetDisplayZoomState();
