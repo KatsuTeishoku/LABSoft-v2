@@ -1211,22 +1211,23 @@ body {
         flex-direction: column;
     }
 
+    /* both trigger columns share one set of rows, so they line up from the top: Mode with Level,
+       Source with Hysteresis, Type with Holdoff, Condition with Auto Timeout; Position is alone */
     .Trigger_Buttons .trigger_controls_grid {
         flex: 1 1 auto;
+        grid-template-rows: repeat(5, minmax(min-content, 1fr) auto);
+        row-gap: 0;
     }
 
     .Trigger_Buttons .trigger_controls_grid > div {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-rows: subgrid;
+        grid-row: 1 / -1;
+        align-items: center;
     }
 
     .Trigger_Buttons .trigger_controls_grid > div > p {
         margin-top: auto;
         margin-bottom: auto;
-    }
-
-    /* Mode and Level start at the same height; the free space is shared out below them */
-    .Trigger_Buttons .trigger_controls_grid > div > p:first-child {
-        margin-top: calc(10px * var(--scope-scale));
     }
 }
