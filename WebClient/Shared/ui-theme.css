@@ -145,3 +145,22 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     margin-left: auto;
     flex-shrink: 0;
 }
+
+/* Short fade when the Light / Dark toggle is clicked. The page scripts add .theme_switching to
+   <html> for about 300 ms on a click only, so page load and ordinary hovers are not affected. */
+:root.theme_switching,
+:root.theme_switching *,
+:root.theme_switching *::before,
+:root.theme_switching *::after {
+    transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease,
+        fill 0.25s ease, stroke 0.25s ease, box-shadow 0.25s ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root.theme_switching,
+    :root.theme_switching *,
+    :root.theme_switching *::before,
+    :root.theme_switching *::after {
+        transition: none !important;
+    }
+}

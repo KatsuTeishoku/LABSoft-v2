@@ -20,7 +20,7 @@
 
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="ui-theme.css?v=2" type="text/css" />
+    <link rel="stylesheet" href="ui-theme.css?v=3" type="text/css" />
     <link rel="stylesheet" href="LABSoft.css?v=2" type="text/css" />
     <script>
       (function () {
@@ -61,6 +61,13 @@
           if (toggle && !toggle.dataset.themeBound) {
             toggle.dataset.themeBound = "1";
             toggle.addEventListener("click", function () {
+              // short colour fade (ui-theme.css .theme_switching), on a click only
+              var root = document.documentElement;
+              root.classList.add("theme_switching");
+              clearTimeout(window.LABSOFT_themeFadeTimer);
+              window.LABSOFT_themeFadeTimer = setTimeout(function () {
+                root.classList.remove("theme_switching");
+              }, 300);
               applyTheme(currentTheme() === "dark" ? "light" : "dark");
             });
           }

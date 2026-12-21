@@ -54,6 +54,13 @@
     if (toggle && !toggle.dataset.themeBound) {
       toggle.dataset.themeBound = "1";
       toggle.addEventListener("click", function () {
+        // short colour fade (ui-theme.css .theme_switching), on a click only
+        const root = document.documentElement;
+        root.classList.add("theme_switching");
+        clearTimeout(window.LABSOFT_themeFadeTimer);
+        window.LABSOFT_themeFadeTimer = setTimeout(function () {
+          root.classList.remove("theme_switching");
+        }, 300);
         applyTheme(currentTheme() === "dark" ? "light" : "dark");
       });
     }
