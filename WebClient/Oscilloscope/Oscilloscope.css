@@ -1171,7 +1171,7 @@ body {
     }
 
     .run_buttons .scope_run_btn {
-        font-size: calc(1.55rem * var(--scope-scale));
+        font-size: calc(1.4rem * var(--scope-scale));
     }
 
     .channel_1_buttons select,
