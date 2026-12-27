@@ -19,13 +19,37 @@ body {
     overflow: hidden;
     background-color: var(--ui-bg);
     color: var(--ui-text);
-    --fg-scale: var(--fg-ui-scale, 1.1);
-    --fg-font-scale: 1.2;
-    --fg-wave-scale: 1.9;
+    /* Same scale and text sizes as the Oscilloscope page (Oscilloscope.css, wide layout) */
+    --fg-scale: var(--fg-ui-scale, 1);
+    --fg-heading-size: calc(1.3rem * var(--fg-scale));
+    --fg-label-size: calc(1.35rem * var(--fg-scale));
+    --fg-field-size: calc(1.25rem * var(--fg-scale));
 }
 
 .menu1 {
     grid-row: 1;
+}
+
+.menu1.labsoft_top_nav {
+    gap: calc(10px * var(--fg-scale));
+    padding: calc(8px * var(--fg-scale)) calc(5px * var(--fg-scale));
+}
+
+.menu1.labsoft_top_nav > a,
+.menu1.labsoft_top_nav .menu_link {
+    color: var(--ui-menu-link);
+    font-weight: 500;
+    cursor: pointer;
+    padding: 1px 3px;
+    font-size: calc(1.17rem * var(--fg-scale));
+}
+
+.menu1.labsoft_top_nav .menu_link:hover {
+    opacity: 0.75;
+}
+
+.menu1.labsoft_top_nav .theme_toggle {
+    margin-right: 6px;
 }
 
 .fg_header {
@@ -34,7 +58,7 @@ body {
     align-items: center;
     justify-content: space-between;
     gap: calc(16px * var(--fg-scale));
-    padding: calc(12px * var(--fg-scale)) calc(20px * var(--fg-scale));
+    padding: calc(8px * var(--fg-scale)) calc(10px * var(--fg-scale));
     border-bottom: 1px solid var(--ui-border);
     background-color: var(--ui-bg-subtle);
     min-width: 0;
@@ -42,224 +66,124 @@ body {
 
 .fg_title {
     margin: 0;
-    font-size: calc(1.75rem * var(--fg-scale) * var(--fg-font-scale));
+    font-size: var(--fg-heading-size);
     font-weight: 500;
     color: var(--ui-text-strong);
 }
 
 .fg_header .scope_run_btn {
-    width: auto;
-    min-width: calc(120px * var(--fg-scale));
+    width: calc(106px * var(--fg-scale));
     flex-shrink: 0;
     padding: calc(10px * var(--fg-scale)) calc(14px * var(--fg-scale));
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
+    font-size: calc(1.4rem * var(--fg-scale));
     border-radius: calc(8px * var(--fg-scale));
 }
 
+/* The panels are as large as their controls and sit in the middle of the page. */
 .fg_main {
-    --fg-control-w-signal-col: 72%;
-    --fg-control-w-timing-col: 82%;
-    --fg-control-pad-y: calc(14px * var(--fg-scale));
-    --fg-control-pad-x: calc(16px * var(--fg-scale));
-    --fg-control-radius: calc(12px * var(--fg-scale));
-    --fg-stack-gap: calc(14px * var(--fg-scale));
-    --fg-control-min-h: max(
-        calc(72px * var(--fg-scale)),
-        calc(
-            2 * var(--fg-control-pad-y)
-            + (8px * var(--fg-scale))
-            + (22px * var(--fg-scale) * var(--fg-wave-scale))
-            + (0.95rem * var(--fg-scale) * var(--fg-font-scale) * 1.3)
-        )
-    );
-    --fg-wave-stack-h: calc(
-        4 * var(--fg-control-min-h)
-        + 3 * var(--fg-stack-gap)
-    );
     grid-row: 3;
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    gap: calc(18px * var(--fg-scale));
-    padding: calc(18px * var(--fg-scale)) calc(20px * var(--fg-scale)) calc(10px * var(--fg-scale));
+    grid-template-columns: repeat(2, calc(300px * var(--fg-scale)));
+    justify-content: center;
+    align-content: center;
+    gap: calc(14px * var(--fg-scale));
+    padding: calc(12px * var(--fg-scale));
     min-height: 0;
-    overflow: hidden;
-    align-items: stretch;
+    overflow: auto;
 }
 
 .fg_col {
     box-sizing: border-box;
     min-width: 0;
-    min-height: 0;
-    padding: calc(16px * var(--fg-scale));
+    padding: calc(12px * var(--fg-scale)) calc(14px * var(--fg-scale)) calc(16px * var(--fg-scale));
     background-color: var(--ui-bg-subtle);
     border: 1px solid var(--ui-border);
-    border-radius: calc(14px * var(--fg-scale));
-}
-
-.fg_signal_panel {
-    grid-column: 1;
-    grid-row: 1 / 3;
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: stretch;
-    min-height: 0;
-    overflow: hidden;
-}
-
-.fg_panel_title_float {
-    position: absolute;
-    left: 0;
-    right: 0;
-    margin: 0;
-    text-align: center;
-    pointer-events: none;
-    top: calc((50% - var(--fg-wave-stack-h) / 2) / 2);
-    transform: translateY(-50%);
-}
-
-.fg_signal_buttons {
-    flex: 0 0 auto;
-    display: grid;
-    grid-template-rows: repeat(4, var(--fg-control-min-h));
-    row-gap: var(--fg-stack-gap);
-    width: 100%;
-    height: var(--fg-wave-stack-h);
+    border-radius: calc(12px * var(--fg-scale));
+    box-shadow: 0 2px 4px var(--ui-shadow);
 }
 
 .fg_timing_panel {
-    grid-column: 2 / 4;
-    grid-row: 1 / 3;
-    position: relative;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    align-items: stretch;
-    min-height: 0;
-    overflow: hidden;
-}
-
-.fg_timing_fields {
-    flex: 0 0 auto;
-    width: 100%;
-    height: var(--fg-wave-stack-h);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: repeat(4, var(--fg-control-min-h));
-    column-gap: calc(18px * var(--fg-scale));
-    row-gap: var(--fg-stack-gap);
-    align-items: stretch;
-}
-
-.fg_timing_col {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    min-width: 0;
-    min-height: 0;
-    height: 100%;
-    text-align: center;
-}
-
-.fg_col_frequency {
-    grid-column: 1;
-    grid-row: 2;
-}
-
-.fg_col_period {
-    grid-column: 2;
-    grid-row: 2;
-}
-
-.fg_main_note {
-    grid-column: 1 / -1;
-    grid-row: 3;
-    margin: 0;
-    padding: calc(2px * var(--fg-scale)) calc(6px * var(--fg-scale)) calc(4px * var(--fg-scale));
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale));
-    text-align: center;
 }
 
 .fg_section_title {
-    margin: 0 0 calc(12px * var(--fg-scale));
-    font-size: calc(1rem * var(--fg-scale) * var(--fg-font-scale) * 2.25);
-    font-weight: 600;
+    margin: 0 0 calc(14px * var(--fg-scale));
+    font-size: var(--fg-heading-size);
+    font-weight: 400;
     color: var(--ui-text-strong);
     text-align: center;
 }
 
-.fg_section_title_merged {
-    margin-bottom: 0;
+.fg_signal_buttons {
+    display: grid;
+    gap: calc(8px * var(--fg-scale));
 }
 
-.fg_field_label {
-    margin: calc(8px * var(--fg-scale)) 0 calc(4px * var(--fg-scale));
-    font-size: calc(0.9rem * var(--fg-scale) * var(--fg-font-scale));
-    color: var(--ui-text);
+.fg_timing_fields {
+    flex: 1;
+    display: grid;
+    align-content: space-evenly;
+    gap: calc(14px * var(--fg-scale));
+}
+
+.fg_timing_col {
+    min-width: 0;
     text-align: center;
 }
 
-.fg_hw_note {
-    margin: calc(10px * var(--fg-scale)) 0 0;
-    font-size: calc(0.85rem * var(--fg-scale) * var(--fg-font-scale));
-    line-height: 1.4;
+.fg_field_label {
+    margin: 0 0 calc(8px * var(--fg-scale));
+    font-size: var(--fg-label-size);
+    line-height: 1.2;
+    color: var(--ui-text);
+}
+
+.fg_timing_col .scope_field {
+    text-align: center;
+    font-size: var(--fg-field-size);
+}
+
+.fg_actual {
+    margin: calc(6px * var(--fg-scale)) 0 0;
+    font-size: calc(1.15rem * var(--fg-scale));
     color: var(--ui-text-muted);
 }
 
-.fg_hw_note.fg_main_note {
-    margin: 0;
-}
-
-.fg_signal_buttons .fg_wave_btn {
-    box-sizing: border-box;
-    width: var(--fg-control-w-signal-col);
-    margin-left: calc((100% - var(--fg-control-w-signal-col)) / 2);
-    margin-right: calc((100% - var(--fg-control-w-signal-col)) / 2);
-    min-height: 0;
-    height: 100%;
+.fg_hw_note {
+    grid-column: 1 / -1;
+    margin: calc(6px * var(--fg-scale)) 0 0;
+    font-size: calc(1.15rem * var(--fg-scale));
+    line-height: 1.4;
+    color: var(--ui-text-muted);
+    text-align: center;
 }
 
 .fg_wave_btn {
     box-sizing: border-box;
     width: 100%;
-    padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 1.3);
-    font-weight: 600;
-    text-align: center;
+    padding: calc(8px * var(--fg-scale)) calc(10px * var(--fg-scale));
+    font-family: inherit;
+    font-size: var(--fg-label-size);
+    line-height: 1.2;
     color: var(--ui-btn-text);
     background-color: var(--ui-btn-bg);
     border: 2px solid var(--ui-btn-border);
-    border-radius: var(--fg-control-radius);
+    border-radius: calc(8px * var(--fg-scale));
     cursor: pointer;
     display: flex;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: calc(8px * var(--fg-scale));
-    flex: 0 0 auto;
+    gap: calc(16px * var(--fg-scale));
+    text-align: left;
     transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
 }
 
 .fg_wave_symbol {
     display: block;
-    width: calc(44px * var(--fg-scale) * var(--fg-wave-scale));
-    height: calc(22px * var(--fg-scale) * var(--fg-wave-scale));
+    width: calc(64px * var(--fg-scale));
+    height: calc(32px * var(--fg-scale));
     color: var(--ui-ch1);
     flex-shrink: 0;
-}
-
-.fg_wave_btn.selected .fg_wave_symbol {
-    color: var(--ui-ch1);
-}
-
-.fg_wave_label {
-    display: block;
-    width: 100%;
-    text-align: center;
 }
 
 .fg_wave_btn:hover {
@@ -269,47 +193,15 @@ body {
 
 .fg_wave_btn.selected {
     border-color: var(--ui-ch1);
-    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 35%, transparent);
+    box-shadow: 0 0 0 calc(2px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 35%, transparent);
     background-color: var(--ui-bg-muted);
-}
-
-.fg_wave_btn.running.selected {
-    border-color: var(--ui-ch1);
-    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 45%, transparent);
-}
-
-.fg_col_frequency .fg_field_label,
-.fg_col_period .fg_field_label {
-    position: absolute;
-    left: 0;
-    right: 0;
-    box-sizing: border-box;
-    width: var(--fg-control-w-timing-col);
-    margin: 0 auto;
-    bottom: calc(50% + var(--fg-control-min-h) / 2 + calc(10px * var(--fg-scale)));
-    font-size: calc(0.9rem * var(--fg-scale) * var(--fg-font-scale) * 1.8);
-    font-weight: 600;
-    text-align: center;
-    pointer-events: none;
-}
-
-.fg_col_frequency .scope_field,
-.fg_col_period .scope_field {
-    box-sizing: border-box;
-    width: var(--fg-control-w-timing-col);
-    margin: 0;
-    min-height: var(--fg-control-min-h);
-    padding: var(--fg-control-pad-y) var(--fg-control-pad-x);
-    font-size: calc(0.95rem * var(--fg-scale) * var(--fg-font-scale) * 2.6);
-    border-radius: var(--fg-control-radius);
-    text-align: center;
 }
 
 .fg_status {
     grid-row: 4;
-    padding: calc(10px * var(--fg-scale)) calc(16px * var(--fg-scale));
+    padding: calc(8px * var(--fg-scale)) calc(12px * var(--fg-scale));
     font-family: monospace;
-    font-size: calc(0.8rem * var(--fg-scale) * var(--fg-font-scale));
+    font-size: calc(0.85rem * var(--fg-scale));
     line-height: 1.4;
     color: var(--ui-text-muted);
     background-color: var(--ui-bg-status);
@@ -399,6 +291,7 @@ body {
     background: linear-gradient(180deg, #74c0fc 0%, #339af0 100%);
 }
 
+/* Narrow windows and phones: one column, and text that stays readable */
 @media (max-width: 960px) {
     html,
     body {
@@ -407,70 +300,14 @@ body {
     }
 
     .fg_parent {
+        --fg-scale: max(var(--fg-ui-scale, 1), 0.8);
         height: auto;
         min-height: 100vh;
         overflow: visible;
     }
 
     .fg_main {
-        grid-template-columns: 1fr;
-        grid-template-rows: auto auto auto;
+        grid-template-columns: minmax(0, calc(420px * var(--fg-scale)));
         overflow: visible;
-    }
-
-    .fg_signal_panel {
-        grid-column: 1;
-        grid-row: 1;
-    }
-
-    .fg_timing_panel {
-        grid-column: 1;
-        grid-row: 2;
-    }
-
-    .fg_timing_fields {
-        grid-template-columns: 1fr;
-        grid-template-rows: auto auto;
-        height: auto;
-        row-gap: calc(10px * var(--fg-scale));
-    }
-
-    .fg_col_frequency,
-    .fg_col_period {
-        grid-row: auto;
-        grid-column: 1;
-        justify-content: center;
-        height: auto;
-    }
-
-    .fg_main_note {
-        grid-column: 1;
-        grid-row: 3;
-    }
-
-    .fg_wave_btn {
-        flex: 0 0 auto;
-    }
-
-    /* stacked layout: titles and labels sit in the flow so nothing overlaps */
-    .fg_panel_title_float {
-        position: static;
-        transform: none;
-        margin-bottom: calc(14px * var(--fg-scale));
-    }
-
-    .fg_signal_buttons {
-        height: auto;
-    }
-
-    .fg_timing_fields {
-        row-gap: calc(18px * var(--fg-scale));
-    }
-
-    .fg_col_frequency .fg_field_label,
-    .fg_col_period .fg_field_label {
-        position: static;
-        width: auto;
-        margin: 0 0 calc(8px * var(--fg-scale));
     }
 }

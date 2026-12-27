@@ -10,6 +10,7 @@
   const statusEl = document.getElementById("FG_Status");
   const freqInput = document.getElementById("FG_Frequency");
   const periodInput = document.getElementById("FG_Period");
+  const actualEl = document.getElementById("FG_Actual");
   const waveButtons = Array.from(document.querySelectorAll(".fg_wave_btn"));
 
   let ws = null;
@@ -29,6 +30,7 @@
     frequency: 100,
     period: 0.01,
   };
+  const DEFAULT_SETUP = { waveType: state.waveType, frequency: state.frequency };
 
   function formatNumber(value) {
     if (!Number.isFinite(value)) {
@@ -52,7 +54,7 @@
       return NaN;
     }
     const text = String(value).trim().toLowerCase().replace(/\s+/g, "");
-    const match = text.match(/-?\d+(\.\d+)?/);
+    const match = text.match(/-?(\d+\.?\d*|\.\d+)/);
     if (!match) {
       return NaN;
     }
@@ -85,13 +87,29 @@
     return `${formatNumber(hz)} Hz`;
   }
 
+  // The frequency the Pi reports, to 0.001 Hz. Without a number (not known yet, or not connected): "--".
+  function showActualFrequency(hz) {
+    if (!actualEl) {
+      return;
+    }
+    if (!(hz > 0)) {
+      actualEl.textContent = "--";
+    } else if (hz >= 1e6) {
+      actualEl.textContent = `${Number((hz / 1e6).toFixed(9))} MHz`;
+    } else if (hz >= 1e3) {
+      actualEl.textContent = `${Number((hz / 1e3).toFixed(6))} kHz`;
+    } else {
+      actualEl.textContent = `${Number(hz.toFixed(3))} Hz`;
+    }
+  }
+
   function parsePeriod(value) {
     if (!value) {
       return NaN;
     }
     /* "µs" / "μs" (micro sign or Greek mu) mean us; before, "5 µs" fell through to "s" and became 5 s. */
     const text = String(value).trim().toLowerCase().replace(/\s+/g, "").replace(/[µμ]s/g, "us");
-    const match = text.match(/-?\d+(\.\d+)?/);
+    const match = text.match(/-?(\d+\.?\d*|\.\d+)/);
     if (!match) {
       return NaN;
     }
@@ -425,6 +443,7 @@
         return;     /* an old socket closing after a new one opened: the page is still connected */
       }
       ws = null;
+      showActualFrequency(0);
       setStatus("Disconnected · reconnecting…");
       scheduleReconnect();
     });
@@ -521,6 +540,7 @@
           periodInput.classList.remove("invalid");
         }
       }
+      showActualFrequency(msg.actualFrequency);
       updateOutputLabel();
     } finally {
       syncingFromServer = false;
@@ -616,6 +636,54 @@
 
   setupScopeField(freqInput, onFrequencyCommit);
   setupScopeField(periodInput, onPeriodCommit);
+
+  // --- Workspace menu: save and open the wave type and frequency. Run/Stop is never saved or changed. ---
+  const WORKSPACE_FORMAT = "labsoft-v2-function-generator-workspace";
+  const workspaceMenu = window.LABSOFT_workspaceMenu(openWorkspaceText);
+
+  function useSetup(setup, doneText) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      workspaceMenu.showMessage("The Pi is not connected, so the setup was not changed.", { error: true });
+      return;
+    }
+    const undo = { waveType: state.waveType, frequency: state.frequency };
+    state.waveType = setup.waveType;
+    updateWaveButtons();
+    sendCommand({ cmd: "fg.setWaveType", channel: CHANNEL, waveType: setup.waveType });
+    freqInput.value = formatFrequency(setup.frequency);
+    freqInput.classList.remove("invalid");
+    onFrequencyCommit(setup.frequency);
+    workspaceMenu.showMessage(`${doneText} The output stays ${state.enabled ? "on" : "off"}.`, {
+      undo: () => useSetup(undo, "Previous setup restored.")
+    });
+  }
+
+  function openWorkspaceText(text, fileName) {
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      // reported below
+    }
+    if (!data || data.format !== WORKSPACE_FORMAT || data.version !== 1) {
+      workspaceMenu.showMessage(`${fileName} is not a function generator workspace file.`, { error: true });
+      return;
+    }
+    if (!waveButtons.some((btn) => btn.dataset.wave === data.waveType) || !isFrequencyInRange(data.frequency)) {
+      workspaceMenu.showMessage(`${fileName} was not opened: its signal type or frequency is not valid.`, { error: true });
+      return;
+    }
+    useSetup(data, `Opened ${fileName}.`);
+  }
+
+  workspaceMenu.onItem("Workspace_Save", function () {
+    const data = { format: WORKSPACE_FORMAT, version: 1, saved: new Date().toISOString(), waveType: state.waveType, frequency: state.frequency };
+    const name = window.LABSOFT_saveFile("function_generator", "labworkspace", JSON.stringify(data, null, 2) + "\n", "application/json");
+    workspaceMenu.showMessage(`Saved ${name}.`);
+  });
+  workspaceMenu.onItem("Workspace_Default", function () {
+    useSetup(DEFAULT_SETUP, "Default setup restored.");
+  });
 
   updateRunButton();
   updateWaveButtons();

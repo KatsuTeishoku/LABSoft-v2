@@ -18,10 +18,11 @@
 
     <title>LABSoft</title>
 
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 
     <link rel="stylesheet" href="ui-theme.css?v=3" type="text/css" />
-    <link rel="stylesheet" href="LABSoft.css?v=2" type="text/css" />
+    <link rel="stylesheet" href="LABSoft.css?v=3" type="text/css" />
     <script>
       (function () {
         try {
@@ -135,11 +136,11 @@
 
         <div class="row">
 
-            <a href="../Oscilloscope/Oscilloscope.html" class="box">Oscilloscope</a>
+            <a href="../Oscilloscope/Oscilloscope.html" class="box"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><rect x="4" y="3" width="40" height="28" rx="3"/><path d="M9 17 C12 7 16 7 19 17 S26 27 29 17 S36 7 39 17"/><path d="M14 37 H34"/></svg><span>Oscilloscope</span></a>
 
-            <a href="../FunctionGenerator/Function%20Generator.html" class="box">Function Generator</a>
+            <a href="../FunctionGenerator/Function%20Generator.html" class="box"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><circle cx="24" cy="20" r="16"/><path d="M14 20 C17 11 21 11 24 20 S31 29 34 20"/></svg><span>Function Generator</span></a>
 
-            <a href="#" class="box disabled" tabindex="-1">Logic Analyzer</a>
+            <a href="#" class="box disabled" tabindex="-1"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><path d="M4 11 H11 V3 H20 V11 H29 V3 H38 V11 H44"/><path d="M4 24 H16 V16 H33 V24 H44"/><path d="M4 37 H8 V29 H24 V37 H36 V29 H44"/></svg><span>Logic Analyzer</span></a>
 
         </div>
 
@@ -149,13 +150,13 @@
 
         <div class="row">
 
-            <a href="#" class="box disabled" tabindex="-1">Digital Circuit Checker</a>
+            <a href="#" class="box disabled" tabindex="-1"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><path d="M12 5 H21 A12 12 0 0 1 21 29 H12 Z"/><path d="M4 11 H12 M4 23 H12 M33 17 H42"/><path d="M33 31 l4 4 l8 -9"/></svg><span>Digital Circuit Checker</span></a>
 
-            <a href="#" class="box disabled" tabindex="-1">LAB Checker - Digital</a>
+            <a href="#" class="box disabled" tabindex="-1"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><path d="M29 37 H9 V5 H39 V21"/><path d="M18 5 V2 H30 V5"/><path d="M14 23 H18 V14 H24 V23 H30 V14 H34"/><path d="M33 31 l4 4 l8 -9"/></svg><span>LAB Checker - Digital</span></a>
 
-            <a href="#" class="box disabled" tabindex="-1">Analog Circuit Checker</a>
+            <a href="#" class="box disabled" tabindex="-1"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><path d="M12 3 V31 L35 17 Z"/><path d="M4 10 H12 M4 24 H12 M35 17 H43"/><path d="M15.5 11 H19.5 M15.5 23 H19.5 M17.5 21 V25"/><path d="M33 31 l4 4 l8 -9"/></svg><span>Analog Circuit Checker</span></a>
 
-            <a href="#" class="box disabled" tabindex="-1">LAB Checker - Analog</a>
+            <a href="#" class="box disabled" tabindex="-1"><svg class="box_symbol" viewBox="0 0 48 40" aria-hidden="true"><path d="M29 37 H9 V5 H39 V21"/><path d="M18 5 V2 H30 V5"/><path d="M14 18 C16.5 10 20.5 10 23 18 S30 26 33 18"/><path d="M33 31 l4 4 l8 -9"/></svg><span>LAB Checker - Analog</span></a>
 
         </div>
 

@@ -49,7 +49,8 @@ LABSoft-v2/
 | `WebClient/Oscilloscope/adc_stream_metrics_client.html` | ADC stream metrics client (standalone page) |
 | `WebClient/Oscilloscope/stream_webClient.go` | Native Go console client (not built for the browser). Reads the server URL from the `LABSOFT_WS_URL` environment variable |
 | `WebClient/Oscilloscope/DOCS/` | Design notes, e.g. [software triggering and data path](WebClient/Oscilloscope/DOCS/Software_Triggering_and_WebClient.md) |
-| `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI (Signal Type + Timing panels, no waveform preview; WebSocket auto-reconnect via `LABSOFT_fgConnect` and `labsoft-pi.js`) |
+| `WebClient/Shared/labsoft-workspace-menu.js` | The Workspace menu itself (keyboard, file opening, messages, Undo), shared by both pages |
+| `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI (Signal Type + Timing panels, actual frequency, Workspace menu, no waveform preview; WebSocket auto-reconnect via `LABSOFT_fgConnect` and `labsoft-pi.js`) |
 | `.cursor/rules/senior-engineer.mdc` | Project rule: 4-line plan, repo-accurate diffs, terminal verification before done |
 ### Run
 
@@ -80,6 +81,13 @@ The oscilloscope page loads the WASM client after `labsoft-pi.js` sets `LABSOFT_
 - **Save workspace** / **Open workspace**: the channel, horizontal, trigger and mode controls as a `.labworkspace` file (JSON).
   Calibration is not included; it has its own file in **Settings**. Opening a workspace always turns AC coupling off.
 - **Default setup**: the controls as they are written in `Oscilloscope.html`. **Undo** in the message brings the previous setup back.
+
+### Workspace menu (function generator)
+
+- **Save workspace** / **Open workspace** / **Default setup** (sine, 100 Hz): the signal type and frequency, as a `.labworkspace` file (JSON).
+  Run/Stop is not in the file and is never changed. Opening a setup needs the Pi to be connected.
+- **Actual** under the Frequency field is the frequency the AD9833 is set to: the nearest step of 25 MHz / 2^28 (about 0.093 Hz).
+  The error of the module's 25 MHz clock is not included.
 
 ### Rebuild the WebAssembly client
 

@@ -181,7 +181,7 @@
         data[ch][label] = { zeroOffsetVolts: values[ch][label].offset, gain: values[ch][label].gain };
       });
     });
-    const name = LABSOFT_saveFile("labcalibration", JSON.stringify(data, null, 2) + "\n", "application/json");
+    const name = LABSOFT_saveFile("oscilloscope", "labcalibration", JSON.stringify(data, null, 2) + "\n", "application/json");
     setStatus(`Saved to ${name}.${isDirty() ? " These values are not applied yet." : ""}`);
   }
 

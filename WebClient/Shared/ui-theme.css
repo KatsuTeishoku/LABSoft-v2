@@ -164,3 +164,95 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
         transition: none !important;
     }
 }
+
+/* Workspace menu and its messages (labsoft-workspace-menu.js) */
+.menu_link {
+    font-family: inherit;
+    background: none;
+    border: 0;
+}
+
+.menu_dropdown {
+    position: relative;
+}
+
+.menu_list {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 950;
+    margin-top: 4px;
+    padding: 4px 0;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background-color: var(--ui-bg);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+}
+
+.menu_list > button {
+    display: block;
+    width: 100%;
+    padding: 0.45em 1.2em 0.45em 2em;
+    border: 0;
+    background: none;
+    color: var(--ui-text-strong);
+    font-family: inherit;
+    font-size: max(13px, calc(1.05rem * var(--page-ui-scale, 1)));
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.menu_list > button:hover,
+.menu_list > button:focus-visible {
+    outline: none;
+    background-color: var(--ui-bg-chip);
+}
+
+.menu_list > [aria-checked="true"]::before {
+    content: "\2713";
+    display: inline-block;
+    width: 1.3em;
+    margin-left: -1.3em;
+}
+
+.menu_list > [role="separator"] {
+    margin: 4px 0;
+    border-top: 1px solid var(--ui-border);
+}
+
+.workspace_message {
+    position: fixed;
+    top: 56px;
+    left: 12px;
+    z-index: 940;
+    max-width: min(46rem, calc(100vw - 24px));
+    box-sizing: border-box;
+    padding: 0.6em 0.9em;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    font-size: 1rem;
+}
+
+.workspace_message:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 0.8em;
+}
+
+.workspace_message.workspace_error {
+    border-color: #d93025;
+}
+
+.workspace_message button {
+    padding: 0.2em 0.6em;
+    border: 1px solid var(--ui-btn-border);
+    border-radius: 4px;
+    background-color: var(--ui-btn-bg);
+    color: var(--ui-btn-text);
+    font: inherit;
+    cursor: pointer;
+}

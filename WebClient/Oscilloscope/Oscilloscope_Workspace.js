@@ -1,50 +1,15 @@
 // Workspace menu of the Oscilloscope page: export the capture on the plot (CSV, PNG), save and open the
-// controls as a file, and go back to the default setup. Uses the globals of Oscilloscope.js, loaded before it.
-
-// Downloads a file named oscilloscope_<date>_<time>.<extension> and returns the name.
-function LABSOFT_saveFile(extension, content, type) {
-  const now = new Date();
-  const two = (n) => String(n).padStart(2, "0");
-  const day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
-  const time = `${now.getHours() % 12 || 12}-${two(now.getMinutes())}-${two(now.getSeconds())}${now.getHours() < 12 ? "AM" : "PM"}`;
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(content instanceof Blob ? content : new Blob([content], { type }));
-  link.download = `oscilloscope_${day}_${time}.${extension}`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-  return link.download;
-}
+// controls as a file, and go back to the default setup. Uses the globals of Oscilloscope.js and
+// labsoft-workspace-menu.js, loaded before it.
 
 (function () {
   "use strict";
 
   const FILE_FORMAT = "labsoft-v2-oscilloscope-workspace";
   const CSV_DETAILS_KEY = "labsoft.workspace.csvDetails";
-  const MESSAGE_MS = 12000;
   const byId = (id) => document.getElementById(id);
-  const openButton = byId("Workspace_Open");
-  const menu = byId("Workspace_Menu");
   const csvDetails = byId("Workspace_Csv_Details");
-  const fileInput = byId("Workspace_File");
-  const messageBox = byId("Workspace_Message");
-  const undoButton = byId("Workspace_Undo");
-  let messageTimer = null;
-  let undoSetup = null;
-
-  function showMessage(text, options = {}) {
-    clearTimeout(messageTimer);
-    byId("Workspace_Message_Text").textContent = text;
-    messageBox.classList.toggle("workspace_error", !!options.error);
-    undoSetup = options.undo || null;
-    undoButton.hidden = !undoSetup;
-    messageBox.hidden = false;
-    messageTimer = setTimeout(hideMessage, MESSAGE_MS);
-  }
-
-  function hideMessage() {
-    clearTimeout(messageTimer);
-    messageBox.hidden = true;
-  }
+  const { onItem, showMessage } = LABSOFT_workspaceMenu(openWorkspaceText);
 
   // --- Export -----------------------------------------------------------------------------------
 
@@ -113,7 +78,7 @@ function LABSOFT_saveFile(extension, content, type) {
       });
     }
     lines.push(["Time (s)", ...channels.map((ch) => `${ch.name} (V)`)].join(","), ...rows);
-    const name = LABSOFT_saveFile("csv", lines.join("\r\n") + "\r\n", "text/csv");
+    const name = LABSOFT_saveFile("oscilloscope", "csv", lines.join("\r\n") + "\r\n", "text/csv");
     showMessage(`Saved ${name} (${capture.sampleCount} samples per channel${empty ? `, ${empty} empty` : ""}).`);
   }
 
@@ -231,7 +196,7 @@ function LABSOFT_saveFile(extension, content, type) {
     // Everything is drawn now, so a new frame during the encoding does not matter.
     drawImage(channels).toBlob((blob) => {
       if (blob) {
-        showMessage(`Saved ${LABSOFT_saveFile("png", blob)}.`);
+        showMessage(`Saved ${LABSOFT_saveFile("oscilloscope", "png", blob)}.`);
       } else {
         showMessage("The browser could not make the image.", { error: true });
       }
@@ -424,7 +389,7 @@ function LABSOFT_saveFile(extension, content, type) {
     const undo = currentSetup();
     applySetup(setup).then((note) => {
       if (note !== null) {
-        showMessage(doneText + note, { undo: setupError(undo) ? null : undo });
+        showMessage(doneText + note, { undo: setupError(undo) ? null : () => useSetup(undo, "Previous setup restored.") });
       }
     });
   }
@@ -437,7 +402,7 @@ function LABSOFT_saveFile(extension, content, type) {
       return;
     }
     const data = Object.assign({ format: FILE_FORMAT, version: 1, saved: new Date().toISOString() }, setup);
-    showMessage(`Saved ${LABSOFT_saveFile("labworkspace", JSON.stringify(data, null, 2) + "\n", "application/json")}.`);
+    showMessage(`Saved ${LABSOFT_saveFile("oscilloscope", "labworkspace", JSON.stringify(data, null, 2) + "\n", "application/json")}.`);
   }
 
   // The whole file is checked first, so a bad file changes nothing.
@@ -462,58 +427,9 @@ function LABSOFT_saveFile(extension, content, type) {
 
   // --- Menu -------------------------------------------------------------------------------------
 
-  const items = Array.from(menu.querySelectorAll("button"));
-
-  function openMenu(index) {
-    menu.hidden = false;
-    openButton.setAttribute("aria-expanded", "true");
-    items[index].focus();
-  }
-
-  function closeMenu(focusButton) {
-    menu.hidden = true;
-    openButton.setAttribute("aria-expanded", "false");
-    if (focusButton) {
-      openButton.focus();
-    }
-  }
-
-  openButton.addEventListener("click", () => (menu.hidden ? openMenu(0) : closeMenu(true)));
-  openButton.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      openMenu(0);
-    }
-  });
-  menu.addEventListener("keydown", (event) => {
-    const at = items.indexOf(document.activeElement);
-    const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
-    if (next !== undefined) {
-      event.preventDefault();
-      items[next].focus();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu(true);
-    } else if (event.key === "Tab") {
-      closeMenu(false);
-    }
-  });
-  document.addEventListener("pointerdown", (event) => {
-    if (!menu.hidden && !event.target.closest(".menu_dropdown")) {
-      closeMenu(false);
-    }
-  });
-
-  function onItem(id, action) {
-    byId(id).addEventListener("click", () => {
-      closeMenu(true);
-      action();
-    });
-  }
   onItem("Workspace_Export_Csv", exportCsv);
   onItem("Workspace_Export_Png", exportPng);
   onItem("Workspace_Save", saveWorkspace);
-  onItem("Workspace_Load", () => fileInput.click());
   onItem("Workspace_Default", () => useSetup(defaultSetup(), "Default setup restored."));
 
   try {
@@ -530,21 +446,4 @@ function LABSOFT_saveFile(extension, content, type) {
       // The choice lasts until the page is reloaded.
     }
   });
-
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files[0];
-    fileInput.value = "";   // so the same file can be opened again
-    if (file) {
-      file.text().then(
-        (text) => openWorkspaceText(text, file.name),
-        () => showMessage(`${file.name} could not be read.`, { error: true })
-      );
-    }
-  });
-  undoButton.addEventListener("click", () => {
-    if (undoSetup) {
-      useSetup(undoSetup, "Previous setup restored.");
-    }
-  });
-  byId("Workspace_Message_Close").addEventListener("click", hideMessage);
 })();

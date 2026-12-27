@@ -33,13 +33,15 @@ body {
 }
 
 .box {
-    width: 150px;
-    height: 75px;
+    width: 170px;
+    height: 125px;
     background-color: var(--ui-home-box-bg);
     color: var(--ui-home-box-text);
     display: flex;
+    flex-direction: column;
     justify-content: center;
     align-items: center;
+    gap: 10px;
     text-align: center;
     text-decoration: none;
     font-weight: bold;
@@ -53,6 +55,22 @@ body {
 
 a.box {
     cursor: pointer;
+}
+
+/* Module symbols: yellow for the modules that can be opened, the text's grey for the others */
+.box_symbol {
+    width: 58px;
+    height: 48px;
+    flex-shrink: 0;
+    fill: none;
+    stroke: #ffd700;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.box.disabled .box_symbol {
+    stroke: currentColor;
 }
 
 a.box:not(.disabled):hover {

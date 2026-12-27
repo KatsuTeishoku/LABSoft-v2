@@ -4,9 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Function Generator — LABSoft</title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="../Shared/ui-theme.css?v=5" type="text/css" />
-    <link rel="stylesheet" href="Function Generator.css?v=50" type="text/css" />
+    <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="../Shared/ui-theme.css?v=6" type="text/css" />
+    <link rel="stylesheet" href="Function Generator.css?v=52" type="text/css" />
     <script>
       (function () {
         try {
@@ -24,20 +25,29 @@
         storageKey: "LABSOFT_WS_FG_UI_SCALE",
         refWidth: 1920,
         refHeight: 1080,
-        boost: 1.1,
-        min: 0.72,
-        max: 1.35,
+        boost: 1,
+        min: 0.55,
+        max: 1.25,
       };
     </script>
     <script>window.LABSOFT_DEFER_FG_CONNECT = true;</script>
     <script src="../Shared/labsoft-pi.js?v=1"></script>
-    <script src="../Shared/labsoft-viewport-scale.js?v=2"></script>
+    <script src="../Shared/labsoft-viewport-scale.js?v=4"></script>
     <script src="../Shared/ui-theme.js?v=4"></script>
 </head>
 <body>
     <div class="fg_parent">
         <nav class="menu1 labsoft_top_nav">
             <a href="../Shared/LABSoft.html">Home</a>
+            <div class="menu_dropdown">
+                <button type="button" id="Workspace_Open" class="menu_link" aria-haspopup="menu" aria-expanded="false" aria-controls="Workspace_Menu">Workspace</button>
+                <div id="Workspace_Menu" class="menu_list" role="menu" aria-labelledby="Workspace_Open" hidden>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Save">Save workspace</button>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Load">Open workspace</button>
+                    <div role="separator"></div>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Default">Default setup</button>
+                </div>
+            </div>
             <button type="button" id="Theme_Toggle" class="theme_toggle" aria-label="Switch to light mode" title="Switch to light mode">
                 <svg class="theme_icon theme_icon_sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                     <circle cx="12" cy="12" r="4" fill="currentColor"/>
@@ -65,7 +75,7 @@
 
         <main class="fg_main">
             <section class="fg_col fg_signal_panel" id="fg_wave_buttons">
-                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Signal Type</h2>
+                <h2 class="fg_section_title">Signal Type</h2>
                 <div class="fg_signal_buttons">
                 <button type="button" class="fg_wave_btn selected" data-wave="sine" aria-pressed="true">
                     <svg class="fg_wave_symbol" viewBox="0 0 48 24" aria-hidden="true">
@@ -98,7 +108,7 @@
             </section>
 
             <section class="fg_col fg_timing_panel" id="fg_timing_panel">
-                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Timing</h2>
+                <h2 class="fg_section_title">Timing</h2>
                 <div class="fg_timing_fields">
                     <div class="fg_timing_col fg_col_frequency" id="fg_frequency_control">
                         <p class="fg_field_label">Frequency</p>
@@ -108,6 +118,7 @@
                             data-field-kind="frequency"
                             data-min="0.1" data-max="12500000"
                             data-step-values="1 Hz,2 Hz,5 Hz,10 Hz,20 Hz,50 Hz,100 Hz,200 Hz,500 Hz,1 kHz,2 kHz,5 kHz,10 kHz,20 kHz,50 kHz,100 kHz,200 kHz,500 kHz,1 MHz">
+                        <p class="fg_actual" title="The step the chip is set to, as reported by the Pi (steps of about 0.09 Hz). The small error of the module's 25 MHz clock is not included.">Actual: <span id="FG_Actual">--</span></p>
                     </div>
                     <div class="fg_timing_col fg_col_period" id="fg_period_control">
                         <p class="fg_field_label">Period</p>
@@ -127,7 +138,15 @@
         <footer id="FG_Status" class="fg_status">Connecting…</footer>
     </div>
 
-    <script src="FunctionGenerator.js?v=21"></script>
+    <!-- Workspace menu messages (labsoft-workspace-menu.js) -->
+    <div id="Workspace_Message" class="workspace_message" hidden>
+        <span id="Workspace_Message_Text" role="status"></span>
+        <button type="button" id="Workspace_Undo" hidden>Undo</button>
+        <button type="button" id="Workspace_Message_Close" aria-label="Close message">&times;</button>
+    </div>
+    <input type="file" id="Workspace_File" accept=".labworkspace,.json" hidden>
+    <script src="../Shared/labsoft-workspace-menu.js?v=1"></script>
+    <script src="FunctionGenerator.js?v=23"></script>
     <script>
         window.LABSOFT_FG_CHANNEL = 0;
         LABSOFT_whenPiReady("fg").then(function (host) {
