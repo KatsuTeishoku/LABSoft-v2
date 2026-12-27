@@ -123,7 +123,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.79"
+#define VERSION "0.80"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -559,6 +559,8 @@ enum {
  *   Reed relays (U9 = CH1, U10 = CH2): coil between +5 V and the GPIO pin, so the coil is
  *   energised (DC coupling) by driving the pin LOW and released (AC coupling, signal through
  *   the series capacitor) by turning the pin into a floating input. Never drive these pins high.
+ * A released pin sits at almost 5 V through the coil (measured 27 Dec 2026: 4.97 and 4.88 V; the Pi's limit is 3.3 V),
+ * so the pins stay driven low when the server exits (v0.80).
  * Pull-up/down registers are deliberately left alone. (Until 16 Dec 2026 gpio_pull() in rpi_dma_utils.c
  * shifted the pin number instead of 1, so setting the SPI pins also changed the pulls of GPIO12-14,
  * including this CH1 relay pin; GPIO15 never was touched.)
@@ -1899,7 +1901,7 @@ static void fe_init(void)
            fe_mux_pin[1][0], fe_mux_pin[1][1], fe_relay_pin[1], FE_DEFAULT_MUX);
 }
 
-/* Release the relay coils on exit so the board is left in a known state (AC path, coils off). */
+/* Leave both relay pins driven low on exit (DC path, coils on): a released pin sits at almost 5 V, above the Pi's limit. */
 static void fe_release(void)
 {
     unsigned chan;
@@ -1907,7 +1909,7 @@ static void fe_release(void)
     if (!fe_ready)
         return;
     for (chan = 0; chan < FE_CHANNELS; chan++)
-        gpio_mode(fe_relay_pin[chan], GPIO_IN);
+        fe_apply_coupling(chan, FE_COUPLING_DC);
     fe_ready = 0;
 }
 

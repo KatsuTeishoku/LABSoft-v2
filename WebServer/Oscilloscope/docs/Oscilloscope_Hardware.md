@@ -60,13 +60,24 @@ The relay coil sits between +5 V and the GPIO pin, so the pin only ever sinks cu
 - **DC coupling:** pin is an output driven low (coil energised).
 - **AC coupling:** pin is an input, floating (coil released, signal passes the series capacitor).
 
+**A released pin is above the Pi's limit.** The coil pulls it to almost 5 V: 4.97 V on GPIO14 (pin 8) and 4.88 V on GPIO15
+(pin 10), measured on 27 Dec 2026; the Pi's GPIO limit is 3.3 V. Avoid AC coupling until the board has a transistor or
+open-drain driver between each pin and its coil. To keep the pins low the rest of the time:
+
+- the server leaves both pins driven low when it exits (v0.80);
+- the Pi drives them low from power-on with this line in the `[all]` section of `/boot/firmware/config.txt`:
+
+```text
+gpio=14,15=op,dl
+```
+
 Never drive these pins high. GPIO14 and GPIO15 are the UART pins, so the Pi needs `enable_uart=0` and
 `console=serial0,115200` removed from `cmdline.txt` (see the main README).
 
 ## Server (`rpi_adc_stream_web`)
 
 On start it sets both channels to the power-on state, **DC coupling, mux step 1 (x0.5)**, and prints a
-`Front end:` line. On exit it releases the relay coils (pins back to inputs).
+`Front end:` line. On exit it leaves both relay pins driven low (DC coupling), see Relay drive above.
 
 The WebSocket control frame `ADCC` has a new opcode (v0.67, feature bit `0x100`):
 
@@ -120,8 +131,8 @@ rules in the main README). The remaining LABSoft v1 limits still apply: 100 uV t
 
 1. `cd ~/LABSoft-v2 && git pull --ff-only && cd WebServer/Oscilloscope && make`, then start the server as usual. Check the
    `Front end:` line.
-2. With a multimeter on `DC_AC_SEL_1` (J4 pin 8): close to 0 V in DC (coil energised), floating high in AC.
-3. Toggle AC Coupling per channel and listen for the relay click.
+2. With a multimeter on `DC_AC_SEL_1` (GPIO14, J4 pin 8): about 0.3 V in DC (coil energised). In AC it rises to almost 5 V.
+3. Only on a board with a relay driver: toggle AC Coupling per channel and listen for the relay click.
 4. Probe `A0_1`, `A1_1`, `A0_2`, `A1_2`: each Scaling step must give the A1 A0 pattern in the table above.
 5. Feed 1 V DC into each channel and check the reading at each step: 0.5 V at x0.5, 0.25 V at x0.25, 0.125 V at
    x0.125 and 2 V at x2 (the ADC clips at +-2.5 V, i.e. above 1.25 V input at x2). With `LABSOFT_frontEnd.setInputReferred(true)` every step reads 1 V.
