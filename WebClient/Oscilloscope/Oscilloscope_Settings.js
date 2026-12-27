@@ -181,12 +181,8 @@
         data[ch][label] = { zeroOffsetVolts: values[ch][label].offset, gain: values[ch][label].gain };
       });
     });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
-    link.download = `oscilloscope_${data.saved.slice(0, 10)}.labcalibration`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    setStatus(`Saved to ${link.download}.${isDirty() ? " These values are not applied yet." : ""}`);
+    const name = LABSOFT_saveFile("labcalibration", JSON.stringify(data, null, 2) + "\n", "application/json");
+    setStatus(`Saved to ${name}.${isDirty() ? " These values are not applied yet." : ""}`);
   }
 
   // Fills the fields from a file's text. The whole file is checked first, so a bad file changes nothing.

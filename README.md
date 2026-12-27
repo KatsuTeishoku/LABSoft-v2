@@ -43,6 +43,8 @@ LABSoft-v2/
 | `WebClient/Shared/ui-theme.css` / `ui-theme.js`, `WebClient/Shared/labsoft-viewport-scale.js` | Light/dark theme and page scaling used by both instruments |
 | `WebClient/Shared/wasm_exec.js`, `WebClient/Shared/wasm-loader.js` | Go WASM runtime and loader |
 | `WebClient/Oscilloscope/Oscilloscope.html` / `Oscilloscope.js` / `Oscilloscope.css` | Oscilloscope UI (WebGL plot, software triggering, measurement cursors; WASM auto-reconnect via `labsoft-pi.js`, `LABSOFT_kickWsReconnect`, and JS `online`/tab-focus hooks) |
+| `WebClient/Oscilloscope/Oscilloscope_Workspace.js` | **Workspace** menu: export the capture (CSV, PNG), save and open the setup, default setup |
+| `WebClient/Oscilloscope/Oscilloscope_Settings.js` | **Settings** window: calibration per channel and scaling, see the [hardware notes](WebServer/Oscilloscope/docs/Oscilloscope_Hardware.md) |
 | `WebClient/Oscilloscope/stream_webClient_wasm.go` -> `stream_webClient.wasm` | WebSocket client compiled to WebAssembly (1s→15s backoff, `LABSOFT_scopeConnect` / `LABSOFT_setWsReconnectEnabled`) |
 | `WebClient/Oscilloscope/adc_stream_metrics_client.html` | ADC stream metrics client (standalone page) |
 | `WebClient/Oscilloscope/stream_webClient.go` | Native Go console client (not built for the browser). Reads the server URL from the `LABSOFT_WS_URL` environment variable |
@@ -67,6 +69,17 @@ By default `WebClient/Shared/labsoft-pi.js` tries `lab2pi4.local` first, then th
 (`LABSOFT_FG_WS_URL` does the same for the function generator page. It uses port 8080 as well and asks for the WebSocket subprotocol `fg`. It also accepts `?pi=<host-or-ip>`. The page sets `LABSOFT_DEFER_FG_CONNECT` so the socket opens only after `labsoft-pi.js` resolves the Pi, then calls `LABSOFT_fgConnect()`. On disconnect or tab focus, the client retries with backoff. The server is described in [`WebServer/FunctionGenerator/readme.md`](WebServer/FunctionGenerator/readme.md).)
 
 The oscilloscope page loads the WASM client after `labsoft-pi.js` sets `LABSOFT_WS_URL` (subprotocol `adc-stream`). The WASM module reconnects with 1s→15s backoff; [`Oscilloscope.js`](WebClient/Oscilloscope/Oscilloscope.js) calls `LABSOFT_kickWsReconnect` when the browser goes online or the tab becomes visible, and disables reconnect on unload via `LABSOFT_setWsReconnectEnabled(false)`. On every connect and reconnect the page adopts the server’s sample rate and sample count (so `-R` and `-N` hold until you change them on the page), and sends its front-end settings (Scaling, AC/DC) to the server.
+
+### Workspace menu (oscilloscope)
+
+- **Export data (CSV)**: every sample of the capture on the plot, for the channels that are on: `Time (s)`, `Channel 1 (V)`,
+  `Channel 2 (V)`. Time 0 is the trigger marker. Samples that arrived empty are left blank; samples lost without leaving an
+  empty one cannot be seen in the file. The lines starting with `#` (date, sample rate, scaling, calibration) can be turned off in the menu.
+- **Export image (PNG)**: the plot at 1600 x 1000 with axis titles and the settings used.
+- To get the CSV and the image of the same capture, press **Stop** or **Single** first.
+- **Save workspace** / **Open workspace**: the channel, horizontal, trigger and mode controls as a `.labworkspace` file (JSON).
+  Calibration is not included; it has its own file in **Settings**. Opening a workspace always turns AC coupling off.
+- **Default setup**: the controls as they are written in `Oscilloscope.html`. **Undo** in the message brings the previous setup back.
 
 ### Rebuild the WebAssembly client
 

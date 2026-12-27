@@ -1744,28 +1744,29 @@ const frontEndState = {
   ch2: makeFrontEndChannelState()
 };
 
-function recomputeFrontEndConversion() {
-  ["ch1", "ch2"].forEach((ch) => {
-    const state = frontEndState[ch];
-    if (frontEndCal.bypass) {
-      state.offsetVolts = 0;
-      state.voltsScale = 1;
-      return;
-    }
-    const cal = frontEndCal[ch][state.appliedLabel];
-    state.offsetVolts = cal.offsetVolts;
+function frontEndConversion(ch, label) {
+  if (frontEndCal.bypass) {
+    return { offsetVolts: 0, voltsScale: 1 };
+  }
+  const cal = frontEndCal[ch][label];
+  return {
+    offsetVolts: cal.offsetVolts,
     // Default (like LABSoft v1): the plot shows the voltage at the ADC, so the Scaling step visibly
     // changes the trace size. inputReferred divides the step's gain out again (plot = input volts).
     // Both are divided by the gain correction, so a 1 V sine at x0.5 reads 0.5 V on either channel.
-    state.voltsScale = frontEndCal.inputReferred
-      ? 1 / (FRONTEND_STEPS[state.appliedLabel].gain * cal.gain)
-      : 1 / cal.gain;
+    voltsScale: frontEndCal.inputReferred ? 1 / (FRONTEND_STEPS[label].gain * cal.gain) : 1 / cal.gain
+  };
+}
+
+function recomputeFrontEndConversion() {
+  ["ch1", "ch2"].forEach((ch) => {
+    Object.assign(frontEndState[ch], frontEndConversion(ch, frontEndState[ch].appliedLabel));
   });
 }
 recomputeFrontEndConversion();
 
-function physicalVolts(rawAdcVolts, useCh2) {
-  const fe = useCh2 ? frontEndState.ch2 : frontEndState.ch1;
+function physicalVolts(rawAdcVolts, useCh2, conversion) {
+  const fe = conversion || (useCh2 ? frontEndState.ch2 : frontEndState.ch1);
   return (rawAdcVolts - dcOffsetVolts - fe.offsetVolts) * fe.voltsScale;
 }
 const wglp = new WebglPlotBundle.WebglPlot(canvas);
@@ -1876,6 +1877,9 @@ let forcedMarkerFraction = null;
 let lastIngestedFrameBytes = null;
 let lastTriggeredFrameBytes = null;
 let renderedFrameSequence = 0;
+// The capture on the plot (its raw bytes and how it was placed and converted), for exports and for
+// redrawing it while stopped. Set by ingestWebSocketFrame.
+let shownCapture = null;
 
 // Trigger-stability recorder for the benchmark (off unless the URL has ?trigstat=<port>). Every frame the page
 // places for display is sent, twice a second, to a collector on this PC (http://127.0.0.1:<port>/trig) as Float32
@@ -2580,14 +2584,19 @@ function ingestWebSocketFrame(arrayBuffer) {
 
   // Copy one extra sample so the fractional shift has data to interpolate into.
   const copyCount = Math.min(effectiveRender + 1, sourceLength - startIndex);
-  const baseOffset = 16 + startIndex * 4;
-  for (let i = 0; i < copyCount; i++) {
-    const raw = frameView.getUint32(baseOffset + i * 4, false);
-    const adc1 = adc12FromRaw(raw, false);
-    const adc2 = adc12FromRaw(raw, true);
-    nextFrameBuffer.ch1[i] = physicalVolts(rawAdcVoltsFrom12(adc1), false);
-    nextFrameBuffer.ch2[i] = physicalVolts(rawAdcVoltsFrom12(adc2), true);
-  }
+  shownCapture = {
+    bytes: lastIngestedFrameBytes,
+    receivedAt: Date.now(),
+    sampleRate: getTriggerSampleRateHz(),
+    sampleCount: sourceLength,
+    windowStart: startIndexFloat,
+    windowCount: effectiveRender,
+    copyCount,
+    triggerIndex,
+    ch1: captureChannelState("ch1"),
+    ch2: captureChannelState("ch2")
+  };
+  convertShownCapture();
 
   nextFrameBuffer.length = effectiveRender;
   nextFrameBuffer.sourceCount = copyCount;
@@ -2619,6 +2628,27 @@ function ingestWebSocketFrame(arrayBuffer) {
 }
 
 window.ingestWebSocketFrame = ingestWebSocketFrame;
+
+function captureChannelState(ch) {
+  const fe = frontEndState[ch];
+  return { label: fe.appliedLabel, ac: fe.ac, offsetVolts: fe.offsetVolts, voltsScale: fe.voltsScale };
+}
+
+// Volts of one raw word of the shown capture.
+function shownCaptureVolts(raw, useCh2) {
+  return physicalVolts(rawAdcVoltsFrom12(adc12FromRaw(raw, useCh2)), useCh2, useCh2 ? shownCapture.ch2 : shownCapture.ch1);
+}
+
+// Fill the plot buffer with the visible part of the shown capture.
+function convertShownCapture() {
+  const view = new DataView(shownCapture.bytes);
+  const baseOffset = 16 + Math.floor(shownCapture.windowStart) * 4;
+  for (let i = 0; i < shownCapture.copyCount; i++) {
+    const raw = view.getUint32(baseOffset + i * 4, false);
+    nextFrameBuffer.ch1[i] = shownCaptureVolts(raw, false);
+    nextFrameBuffer.ch2[i] = shownCaptureVolts(raw, true);
+  }
+}
 
 function ensureFrameBufferCapacity(count) {
   if (nextFrameBuffer.ch1.length < count) {
@@ -2860,12 +2890,17 @@ function updateTriggerOverlay() {
   syncNoneTriggerUi();
 }
 
+// Typed text without spaces, in lower case, with "u" for both micro signs and a plain minus sign.
+function normalizeTyped(value) {
+  return String(value).toLowerCase().replace(/\s+/g, "").replace(/[\u00b5\u03bc]/g, "u").replace(/\u2212/g, "-");
+}
+
 function parseVolts(value) {
   if (!value) {
     return 0;
   }
-  const text = value.trim();
-  const match = text.match(/-?\d+(\.\d+)?/);
+  const text = normalizeTyped(value);
+  const match = text.match(/-?(\d+\.?\d*|\.\d+)/);
   if (!match) {
     return 0;
   }
@@ -2873,15 +2908,11 @@ function parseVolts(value) {
   if (!Number.isFinite(num)) {
     return 0;
   }
-  const lower = text.toLowerCase();
-  if (lower.includes("uv")) {
+  if (text.includes("uv")) {
     return num * 1e-6;
   }
-  if (lower.includes("mv")) {
+  if (text.includes("mv")) {
     return num * 1e-3;
-  }
-  if (lower.includes("v")) {
-    return num;
   }
   return num;
 }
@@ -2904,8 +2935,8 @@ function parseTimePerDiv(value) {
   if (!value) {
     return { seconds: 1, unit: "s", unitScale: 1 };
   }
-  const text = value.trim().toLowerCase();
-  const match = text.match(/-?\d+(\.\d+)?/);
+  const text = normalizeTyped(value);
+  const match = text.match(/-?(\d+\.?\d*|\.\d+)/);
   if (!match) {
     return { seconds: 1, unit: "s", unitScale: 1 };
   }
@@ -2929,9 +2960,8 @@ function parseTimeValue(value) {
   if (!value) {
     return 0;
   }
-  // Collapse spaces so "- 5 ms" and "-5 ms" both parse as negative.
-  const text = value.trim().toLowerCase().replace(/\s+/g, "");
-  const match = text.match(/-?\d+(\.\d+)?/);
+  const text = normalizeTyped(value);
+  const match = text.match(/-?(\d+\.?\d*|\.\d+)/);
   if (!match) {
     return 0;
   }
@@ -3012,6 +3042,10 @@ function updateGridLines() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  drawGridLines(ctx, cssWidth, cssHeight);
+}
+
+function drawGridLines(ctx, cssWidth, cssHeight) {
   ctx.lineWidth = 1;
 
   // Major grid lines — light grey, dashed.
@@ -3227,6 +3261,10 @@ function refreshConfig() {
   updateTriggerSliderRange();
   updateGrid();
   updateTriggerOverlay();
+  if (isStreamStopped()) {
+    // Range and Vertical Offset must move the frozen trace too, not only the axis numbers.
+    refreshPlotRender();
+  }
 }
 
 // --- Front end: coupling relay + DG409 gain step ---------------------------------------------
@@ -3445,6 +3483,11 @@ function frontEndChannelKey(channel) {
 
 function afterFrontEndCalChange() {
   recomputeFrontEndConversion();
+  if (shownCapture && isStreamStopped()) {
+    // No new frame is coming: convert the one on screen again, at the steps it was captured with.
+    ["ch1", "ch2"].forEach((ch) => Object.assign(shownCapture[ch], frontEndConversion(ch, shownCapture[ch].label)));
+    convertShownCapture();
+  }
   refreshConfig();
   refreshDisplayFromLastFrame();
   return saveFrontEndCal();
@@ -3545,7 +3588,7 @@ function scopeFieldToNumber(kind, value) {
     return NaN;
   }
   if (kind === "samples") {
-    const n = parseInt(String(value).replace(/[^0-9-]/g, ""), 10);
+    const n = parseInt(String(value).replace(/[\s,]/g, ""), 10);
     return Number.isFinite(n) ? n : NaN;
   }
   if (kind === "rate") {

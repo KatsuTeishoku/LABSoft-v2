@@ -10,9 +10,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Oscilloscope - LABSoft</title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="../Shared/ui-theme.css?v=5" type="text/css" />
-    <link rel="stylesheet" href="Oscilloscope.css?v=47" type="text/css" />
+    <link rel="stylesheet" href="Oscilloscope.css?v=48" type="text/css" />
     <script>
       window.LABSOFT_VIEWPORT_SCALE_CONFIG = {
         id: "scope",
@@ -91,7 +92,20 @@
     <div class="parent">
         <div class="menu1">
             <a href="../Shared/LABSoft.html" class="box">Home</a>
-            <a href="#">Workspace</a>
+            <div class="menu_dropdown">
+                <button type="button" id="Workspace_Open" class="menu_link" aria-haspopup="menu" aria-expanded="false" aria-controls="Workspace_Menu">Workspace</button>
+                <div id="Workspace_Menu" class="menu_list" role="menu" aria-labelledby="Workspace_Open" hidden>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Export_Csv">Export data (CSV)</button>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Export_Png">Export image (PNG)</button>
+                    <button type="button" role="menuitemcheckbox" tabindex="-1" id="Workspace_Csv_Details" aria-checked="true"
+                        title="Lines starting with # at the top of the CSV: date, sample rate, scaling and calibration">Details at the top of the CSV</button>
+                    <div role="separator"></div>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Save">Save workspace</button>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Load">Open workspace</button>
+                    <div role="separator"></div>
+                    <button type="button" role="menuitem" tabindex="-1" id="Workspace_Default">Default setup</button>
+                </div>
+            </div>
             <button type="button" id="Settings_Open" class="menu_link" aria-haspopup="dialog" aria-expanded="false" aria-controls="Settings_Window">Settings</button>
             <a href="#">Help</a>
             <button type="button" id="Theme_Toggle" class="theme_toggle" aria-label="Switch to light mode" title="Switch to light mode">
@@ -390,7 +404,7 @@
                 });
             </script>
             <script src="../Shared/webglplot-0.7.2.umd.min.js"></script>
-            <script src="Oscilloscope.js?v=98"></script>
+            <script src="Oscilloscope.js?v=100"></script>
 
         </div>
     </div>
@@ -452,7 +466,16 @@
             <input type="file" id="Settings_File" accept=".labcalibration,.json" hidden>
         </form>
     </dialog>
-    <script src="Oscilloscope_Settings.js?v=1"></script>
+
+    <!-- Workspace menu messages (Oscilloscope_Workspace.js) -->
+    <div id="Workspace_Message" class="workspace_message" hidden>
+        <span id="Workspace_Message_Text" role="status"></span>
+        <button type="button" id="Workspace_Undo" hidden>Undo</button>
+        <button type="button" id="Workspace_Message_Close" aria-label="Close message">&times;</button>
+    </div>
+    <input type="file" id="Workspace_File" accept=".labworkspace,.json" hidden>
+    <script src="Oscilloscope_Workspace.js?v=2"></script>
+    <script src="Oscilloscope_Settings.js?v=2"></script>
 
     <script>
         // Get references to the dropdowns and the label div
