@@ -100,7 +100,7 @@ The `STATUS` frame gets a trailing 32-bit `frontend` word at byte offset 64 (fra
 Older clients ignore the extra bytes. The browser compares the word with its own state on every `STATUS` and
 sends the state again if they differ (for example after a server restart).
 
-## Client (`Oscilloscope.html` / `Oscilloscope.js`)
+## Client (`Oscilloscope.html` / `Oscilloscope.js` / `Oscilloscope_Settings.js`)
 
 - **AC Coupling** button per channel (highlighted = AC) and the **Scaling** select send the `FRONTEND` frame.
 - By default the plot shows the voltage at the ADC, like LABSoft v1:
@@ -123,7 +123,22 @@ sends the state again if they differ (for example after a server restart).
   between sessions. Only what the page shows is corrected (trace, cursor, trigger level); recordings made from
   the raw stream and the server's CSV files are not.
 - Your own calibration is stored in the browser (`localStorage`) per channel and per step (offset 0 by default) and
-  replaces the built-in value. From the browser console, with the input at 0 V or a known voltage:
+  replaces the built-in value.
+- **Settings** in the page's menu opens the calibration window (v1: Settings > Calibration). The fields are a draft:
+  the plot changes only on **Apply**, which also saves the values in that browser.
+
+| In the window | What it does | LABSoft v1 |
+|---|---|---|
+| Enable calibration | off = raw ADC volts, no zero offset or gain correction | Enable calibration |
+| Zero offset (V) | reading at the ADC with the input at 0 V; **subtracted** (-2.5 to 2.5 V) | Vertical Offset Corrector, which v1 **adds** |
+| Gain | measured gain / nominal gain; the reading is **divided** by it (0.5 to 2) | Scaling Corrector to Unity, which v1 **multiplies** by |
+| Show voltage | at the ADC (default) or at the input | Scaling Corrector to Actual |
+| ADC Vref | shown only; the server reports it. A change would scale the reading exactly like Gain does | ADC Vref |
+| Measure zero | fills the zero offset of the Scaling step in use; connect the input to GND first | not in v1 |
+| Load factory | the built-in gains above and zero offsets 0 | Load factory |
+| Open file, Save to file | `.labcalibration` in JSON, for moving values to another browser | same extension, other format: v1 files are refused |
+
+- The same from the browser console, with the input at 0 V or a known voltage:
 
 ```js
 LABSOFT_frontEnd.calibrateZero(1)            // zero offset of CH1 at the selected step

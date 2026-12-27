@@ -1221,6 +1221,9 @@ function setLiveVrefFromMilliVolts(vrefMv) {
     if (typeof refreshDisplayFromLastFrame === "function") {
       refreshDisplayFromLastFrame();
     }
+    if (typeof window.LABSOFT_updateSettingsVref === "function") {
+      window.LABSOFT_updateSettingsVref();
+    }
   }
 }
 
@@ -1661,7 +1664,7 @@ const FRONTEND_DEFAULT_LABEL = "x0.5";
 // Gain correction of our board: measured gain / nominal gain (AD2 as the reference, 10 Hz to 1 kHz, 27 Dec 2026,
 // board supply 5.07 V). The ratios between channels and steps repeat within 0.06 dB; the level common to both
 // channels drifts by up to 0.3 dB between sessions, which a fixed value cannot remove. Another board needs its own
-// values: change them here, or per browser with LABSOFT_frontEnd.setGainCorrection.
+// values: change them here, or per browser in the Settings window (Oscilloscope_Settings.js).
 const FRONTEND_BOARD_GAIN = {
   ch1: { "x2": 1.014, "x0.5": 1.013, "x0.25": 1.036, "x0.125": 1.039 },
   ch2: { "x2": 1.043, "x0.5": 1.039, "x0.25": 1.061, "x0.125": 1.045 }
@@ -3422,15 +3425,17 @@ function setupFrontEndControls(chKey) {
 setupFrontEndControls("ch1");
 setupFrontEndControls("ch2");
 
-// Console helpers for calibration, e.g. with the input shorted to ground at the current step:
+// Console helpers for calibration (the Settings window does the same), e.g. with the input shorted to ground at the current step:
 //   LABSOFT_frontEnd.calibrateZero(1)         // CH1 zero offset for the selected step
 //   LABSOFT_frontEnd.setGainCorrection(1, 1.02)
 //   LABSOFT_frontEnd.setBypass(true)          // ADC fed directly: no gain or offset correction
 function saveFrontEndCal() {
   try {
     window.localStorage.setItem(FRONTEND_CAL_STORAGE_KEY, JSON.stringify(frontEndCal));
+    return true;
   } catch {
     // Storage unavailable: the correction applies until the page is reloaded.
+    return false;
   }
 }
 
@@ -3442,24 +3447,37 @@ function afterFrontEndCalChange() {
   recomputeFrontEndConversion();
   refreshConfig();
   refreshDisplayFromLastFrame();
-  saveFrontEndCal();
+  return saveFrontEndCal();
 }
 
-function averageAdcVoltsFromLastFrame(useCh2) {
+// Mean and RMS noise (ADC volts) of the last frame, or null. All-zero words are lost samples and are skipped.
+function restVoltsFromLastFrame(useCh2) {
   const bytes = lastIngestedFrameBytes;
   if (!bytes || bytes.byteLength < 16) {
-    return NaN;
+    return null;
   }
   const view = new DataView(bytes);
   const count = Math.min(view.getUint32(8, false), Math.floor((bytes.byteLength - 16) / 4));
-  if (count <= 0) {
-    return NaN;
-  }
+  let used = 0;
   let sum = 0;
+  let sumSquares = 0;
   for (let i = 0; i < count; i++) {
-    sum += adc12FromRaw(view.getUint32(16 + i * 4, false), useCh2);
+    const raw = view.getUint32(16 + i * 4, false);
+    if (raw !== 0) {
+      const code = adc12FromRaw(raw, useCh2);
+      used++;
+      sum += code;
+      sumSquares += code * code;
+    }
   }
-  return rawAdcVoltsFrom12(sum / count);
+  if (used === 0) {
+    return null;
+  }
+  const mean = sum / used;
+  return {
+    volts: rawAdcVoltsFrom12(mean),
+    noise: rawAdcVoltsFrom12(Math.sqrt(Math.max(0, sumSquares / used - mean * mean)))
+  };
 }
 
 window.LABSOFT_frontEnd = {
@@ -3469,11 +3487,11 @@ window.LABSOFT_frontEnd = {
   // Zero offset (ADC volts) for the channel's current step; call with the input at 0 V.
   calibrateZero(channel) {
     const chKey = frontEndChannelKey(channel);
-    const measured = averageAdcVoltsFromLastFrame(chKey === "ch2");
-    if (!Number.isFinite(measured)) {
+    const rest = restVoltsFromLastFrame(chKey === "ch2");
+    if (!rest) {
       return NaN;
     }
-    frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts = measured - dcOffsetVolts;
+    frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts = rest.volts - dcOffsetVolts;
     afterFrontEndCalChange();
     return frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts;
   },
