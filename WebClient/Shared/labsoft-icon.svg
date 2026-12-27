@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>LABSoft</title>
+  <!-- The box: a carry case with a screen -->
+  <path d="M21 14V9a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5v5" stroke="#1c7ed6" stroke-width="6"/>
+  <rect x="1" y="12" width="62" height="50" rx="9" fill="#1c7ed6"/>
+  <rect x="6" y="17" width="52" height="40" rx="5" fill="#141418"/>
+  <!-- The lab: an analog wave that turns into a digital one, in the colors of Channel 1 and Channel 2 -->
+  <path d="M12 37C15 21 20 21 23 37S30 53 33 37" stroke="#ffd700" stroke-width="5.5"/>
+  <path d="M33 37V26H42.5V48H52V37" stroke="#00cec8" stroke-width="5.5"/>
+</svg>

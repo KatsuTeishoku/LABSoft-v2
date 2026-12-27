@@ -19,9 +19,8 @@ body {
     overflow: hidden;
     background-color: var(--ui-bg);
     color: var(--ui-text);
-    /* The top bars have the same sizes as on the Oscilloscope page (Oscilloscope.css, wide layout) */
+    /* The menu bar has the same sizes as on the Oscilloscope page (Oscilloscope.css, wide layout) */
     --fg-scale: var(--fg-ui-scale, 1);
-    --fg-heading-size: calc(1.3rem * var(--fg-scale));
 }
 
 .menu1 {
@@ -64,17 +63,24 @@ body {
 
 .fg_title {
     margin: 0;
-    font-size: var(--fg-heading-size);
+    font-size: calc(1.65rem * var(--fg-scale));
     font-weight: 500;
     color: var(--ui-text-strong);
 }
 
+/* The page name and Run have the same text size and scale like the wave buttons below, not like the thin menu bar */
+.fg_title,
 .fg_header .scope_run_btn {
-    width: calc(106px * var(--fg-scale));
+    --fg-scale: clamp(0.72, calc(1.1 * var(--fg-ui-scale, 1)), 1.35);
+}
+
+.fg_header .scope_run_btn {
+    width: calc(189px * var(--fg-scale));
     flex-shrink: 0;
-    padding: calc(10px * var(--fg-scale)) calc(14px * var(--fg-scale));
-    font-size: calc(1.4rem * var(--fg-scale));
-    border-radius: calc(8px * var(--fg-scale));
+    padding: calc(11.6px * var(--fg-scale)) calc(12px * var(--fg-scale));
+    font-size: calc(1.65rem * var(--fg-scale));
+    line-height: 1.2;
+    border-radius: calc(9px * var(--fg-scale));
 }
 
 .fg_main {

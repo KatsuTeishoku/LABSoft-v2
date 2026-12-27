@@ -51,6 +51,7 @@ LABSoft-v2/
 | `WebClient/Oscilloscope/DOCS/` | Design notes, e.g. [software triggering and data path](WebClient/Oscilloscope/DOCS/Software_Triggering_and_WebClient.md) |
 | `WebClient/Shared/labsoft-help.js` | Opens and closes the **Help** window; its text is in `Oscilloscope.html` and `Function Generator.html` |
 | `WebClient/Shared/LABSoft.html` / `LABSoft.css` / `labsoft-home.js` | Home page: the modules, and whether the Pi answers (a short check when the page opens, when its tab is shown again and on **Check again**; every 5 s while no Pi answers) |
+| `WebClient/Shared/labsoft-icon.svg` | Browser tab icon of the WebClient pages: a carry box with an analog wave that turns into a digital one |
 | `WebClient/Shared/labsoft-workspace-menu.js` | The Workspace menu itself (keyboard, file opening, messages, Undo), shared by both pages |
 | `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI (Signal Type + Timing panels, actual frequency, Workspace menu, no waveform preview; WebSocket auto-reconnect via `LABSOFT_fgConnect` and `labsoft-pi.js`) |
 | `.cursor/rules/senior-engineer.mdc` | Project rule: 4-line plan, repo-accurate diffs, terminal verification before done |
