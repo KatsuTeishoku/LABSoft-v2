@@ -7,7 +7,7 @@
     <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="../Shared/ui-theme.css?v=6" type="text/css" />
-    <link rel="stylesheet" href="Function Generator.css?v=52" type="text/css" />
+    <link rel="stylesheet" href="Function Generator.css?v=53" type="text/css" />
     <script>
       (function () {
         try {
@@ -31,7 +31,7 @@
       };
     </script>
     <script>window.LABSOFT_DEFER_FG_CONNECT = true;</script>
-    <script src="../Shared/labsoft-pi.js?v=1"></script>
+    <script src="../Shared/labsoft-pi.js?v=2"></script>
     <script src="../Shared/labsoft-viewport-scale.js?v=4"></script>
     <script src="../Shared/ui-theme.js?v=4"></script>
 </head>
@@ -75,7 +75,7 @@
 
         <main class="fg_main">
             <section class="fg_col fg_signal_panel" id="fg_wave_buttons">
-                <h2 class="fg_section_title">Signal Type</h2>
+                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Signal Type</h2>
                 <div class="fg_signal_buttons">
                 <button type="button" class="fg_wave_btn selected" data-wave="sine" aria-pressed="true">
                     <svg class="fg_wave_symbol" viewBox="0 0 48 24" aria-hidden="true">
@@ -108,7 +108,7 @@
             </section>
 
             <section class="fg_col fg_timing_panel" id="fg_timing_panel">
-                <h2 class="fg_section_title">Timing</h2>
+                <h2 class="fg_section_title fg_section_title_merged fg_panel_title_float">Timing</h2>
                 <div class="fg_timing_fields">
                     <div class="fg_timing_col fg_col_frequency" id="fg_frequency_control">
                         <p class="fg_field_label">Frequency</p>

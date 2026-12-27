@@ -101,17 +101,24 @@
 
   function tryNext(list, index, protocol) {
     if (index >= list.length) {
-      return Promise.resolve(remember(list[0]));
+      return Promise.resolve("");
     }
     return probe(list[index], protocol).then(function (found) {
-      if (found) {
-        return remember(found);
-      }
-      return tryNext(list, index + 1, protocol);
+      return found || tryNext(list, index + 1, protocol);
     });
   }
 
+  // The host that answered, or "" when none did. Links are changed only when a Pi answered.
+  window.LABSOFT_findPi = function (protocol) {
+    return tryNext(hostList(), 0, protocol).then(function (found) {
+      return found ? remember(found) : "";
+    });
+  };
+
+  // Always gives a host: the first one to try when none answered.
   window.LABSOFT_whenPiReady = function (protocol) {
-    return tryNext(hostList(), 0, protocol);
+    return window.LABSOFT_findPi(protocol).then(function (found) {
+      return found || remember(hostList()[0]);
+    });
   };
 })();

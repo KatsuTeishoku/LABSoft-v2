@@ -1,4 +1,6 @@
+/* --u is one "pixel" of the design: it grows with the window, so the page fills large screens and fits small ones. */
 body {
+    --u: clamp(0.85px, min(100vw / 960, 100vh / 680), 2.5px);
     display: flex;
     justify-content: center;
     align-items: center;
@@ -14,39 +16,86 @@ body {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 20px;
+    gap: calc(20 * var(--u));
 }
 
 .home_title {
-    font-size: 70px;
+    font-size: calc(70 * var(--u));
     color: var(--ui-text-strong);
     font-weight: bold;
     margin: 0;
     text-align: center;
 }
 
+.pi_status {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: calc(10 * var(--u));
+    font-size: max(13px, calc(15 * var(--u)));
+    font-weight: 400;
+    text-align: center;
+}
+
+/* The text always says the state too, so it does not depend on the colour alone */
+.pi_status_dot {
+    width: 0.75em;
+    height: 0.75em;
+    border-radius: 50%;
+    background-color: var(--ui-text-muted);
+}
+
+.pi_status[data-state="found"] .pi_status_dot {
+    background-color: #2f9e44;
+}
+
+.pi_status[data-state="missing"] .pi_status_dot {
+    background-color: #e53935;
+}
+
+.pi_status button {
+    padding: 0.25em 0.8em;
+    border: 1px solid var(--ui-btn-border);
+    border-radius: 0.4em;
+    background-color: var(--ui-btn-bg);
+    color: var(--ui-btn-text);
+    font: inherit;
+    cursor: pointer;
+}
+
+/* Keyboard: a clear outline on what Tab has selected */
+.box:focus-visible,
+.pi_status button:focus-visible,
+.theme_toggle:focus-visible {
+    outline: 3px solid var(--ui-text-strong);
+    outline-offset: 3px;
+}
+
 .row {
     display: flex;
     justify-content: center;
-    gap: 20px;
+    gap: calc(20 * var(--u));
     flex-wrap: wrap;
 }
 
 .box {
-    width: 170px;
-    height: 125px;
-    background-color: var(--ui-home-box-bg);
+    --box-bg: var(--ui-home-box-bg);
+    width: calc(210 * var(--u));
+    height: calc(180 * var(--u));
+    background-color: var(--box-bg);
     color: var(--ui-home-box-text);
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    gap: 10px;
+    gap: calc(10 * var(--u));
+    font-size: calc(16 * var(--u));
     text-align: center;
     text-decoration: none;
     font-weight: bold;
-    border-radius: 8px;
-    padding: 10px;
+    border-radius: calc(8 * var(--u));
+    padding: calc(10 * var(--u));
     box-sizing: border-box;
     transition: background-color 0.3s ease, transform 0.2s;
     border: none;
@@ -57,31 +106,66 @@ a.box {
     cursor: pointer;
 }
 
-/* Module symbols: yellow for the modules that can be opened, the text's grey for the others */
+/* Line drawings of the instruments, in the colour of the module's name: white, or grey for the modules that cannot be opened yet */
 .box_symbol {
-    width: 58px;
-    height: 48px;
+    width: calc(168 * var(--u));
+    height: calc(112 * var(--u));
     flex-shrink: 0;
     fill: none;
-    stroke: #ffd700;
-    stroke-width: 2.2;
+    stroke: currentColor;
+    stroke-width: 1.5;
     stroke-linecap: round;
     stroke-linejoin: round;
 }
 
-.box.disabled .box_symbol {
-    stroke: currentColor;
+.box_symbol .thin {
+    stroke-width: 0.9;
+}
+
+.box_symbol .faint {
+    stroke-width: 0.5;
+    opacity: 0.45;
+}
+
+/* the instructor's reference signal */
+.box_symbol .ref {
+    stroke-dasharray: 1.6 1.8;
+}
+
+.box_symbol .dot {
+    fill: currentColor;
+}
+
+/* parts in front of others hide what is behind them */
+.box_symbol .solid {
+    fill: var(--box-bg);
+    transition: fill 0.3s ease;
 }
 
 a.box:not(.disabled):hover {
-    background-color: var(--ui-home-box-hover);
+    --box-bg: var(--ui-home-box-hover);
     transform: translateY(-2px);
 }
 
 .box.disabled {
-    background-color: var(--ui-home-disabled-bg);
+    --box-bg: var(--ui-home-disabled-bg);
     color: var(--ui-home-disabled-text);
     pointer-events: none;
     cursor: not-allowed;
     opacity: 0.7;
+}
+
+/* Phones and narrow windows: two modules per row, and room for the theme button above the title */
+@media (max-width: 800px) {
+    body {
+        --u: min(100vw / 472, 1.2px);
+    }
+
+    .container {
+        padding: 56px 0 24px;
+    }
+
+    .home_title {
+        font-size: min(calc(70 * var(--u)), 10.5vw);
+    }
 }
