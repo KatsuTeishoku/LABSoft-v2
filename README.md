@@ -49,6 +49,7 @@ LABSoft-v2/
 | `WebClient/Oscilloscope/adc_stream_metrics_client.html` | ADC stream metrics client (standalone page) |
 | `WebClient/Oscilloscope/stream_webClient.go` | Native Go console client (not built for the browser). Reads the server URL from the `LABSOFT_WS_URL` environment variable |
 | `WebClient/Oscilloscope/DOCS/` | Design notes, e.g. [software triggering and data path](WebClient/Oscilloscope/DOCS/Software_Triggering_and_WebClient.md) |
+| `WebClient/Shared/labsoft-help.js` | Opens and closes the **Help** window; its text is in `Oscilloscope.html` and `Function Generator.html` |
 | `WebClient/Shared/LABSoft.html` / `LABSoft.css` / `labsoft-home.js` | Home page: the modules, and whether the Pi answers (a short check when the page opens, when its tab is shown again and on **Check again**; every 5 s while no Pi answers) |
 | `WebClient/Shared/labsoft-workspace-menu.js` | The Workspace menu itself (keyboard, file opening, messages, Undo), shared by both pages |
 | `WebClient/FunctionGenerator/Function Generator.html` / `FunctionGenerator.js` / `Function Generator.css` | Function generator UI (Signal Type + Timing panels, actual frequency, Workspace menu, no waveform preview; WebSocket auto-reconnect via `LABSOFT_fgConnect` and `labsoft-pi.js`) |

@@ -6,7 +6,7 @@
     <title>Function Generator — LABSoft</title>
     <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="../Shared/ui-theme.css?v=6" type="text/css" />
+    <link rel="stylesheet" href="../Shared/ui-theme.css?v=10" type="text/css" />
     <link rel="stylesheet" href="Function Generator.css?v=53" type="text/css" />
     <script>
       (function () {
@@ -48,6 +48,7 @@
                     <button type="button" role="menuitem" tabindex="-1" id="Workspace_Default">Default setup</button>
                 </div>
             </div>
+            <button type="button" id="Help_Open" class="menu_link" aria-haspopup="dialog">Help</button>
             <button type="button" id="Theme_Toggle" class="theme_toggle" aria-label="Switch to light mode" title="Switch to light mode">
                 <svg class="theme_icon theme_icon_sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                     <circle cx="12" cy="12" r="4" fill="currentColor"/>
@@ -137,6 +138,54 @@
 
         <footer id="FG_Status" class="fg_status">Connecting…</footer>
     </div>
+
+    <!-- Help (labsoft-help.js) -->
+    <dialog id="Help_Window" class="help_window" aria-labelledby="Help_Title">
+        <div class="help_header">
+            <h2 id="Help_Title">Function Generator help</h2>
+            <button type="button" id="Help_Close" aria-label="Close help">&times;</button>
+        </div>
+        <div class="help_text">
+            <h3>Making a signal</h3>
+            <ol>
+                <li>Choose the <b>Signal Type</b>.</li>
+                <li>Set the <b>Frequency</b> (0.1 Hz to 12.5 MHz) or the <b>Period</b>. Changing one changes the other.
+                    <div class="help_figures"><figure><svg viewBox="0 0 300 140" aria-hidden="true"><path class="fig_line fig_dash" d="M10 85 H290"/><path class="fig_wave" d="M20 85 L24 75.4 L28 66.4 L32 58.5 L36 52.1 L40 47.6 L44 45.3 L48 45.3 L52 47.6 L56 52.1 L60 58.5 L64 66.4 L68 75.4 L72 85 L76 94.6 L80 103.6 L84 111.5 L88 117.9 L92 122.4 L96 124.7 L100 124.7 L104 122.4 L108 117.9 L112 111.5 L116 103.6 L120 94.6 L124 85 L128 75.4 L132 66.4 L136 58.5 L140 52.1 L144 47.6 L148 45.3 L152 45.3 L156 47.6 L160 52.1 L164 58.5 L168 66.4 L172 75.4 L176 85 L180 94.6 L184 103.6 L188 111.5 L192 117.9 L196 122.4 L200 124.7 L204 124.7 L208 122.4 L212 117.9 L216 111.5 L220 103.6 L224 94.6 L228 85 L232 75.4 L236 66.4 L240 58.5 L244 52.1 L248 47.6 L252 45.3 L256 45.3 L260 47.6 L264 52.1 L268 58.5 L272 66.4 L276 75.4 L280 85"/><path class="fig_line fig_dash" d="M46 45 V22 M150 45 V22"/><path class="fig_line" d="M47 28 L149 28 M51 24 L47 28 L51 32 M145 24 L149 28 L145 32"/><text x="98" y="20" text-anchor="middle">Period</text></svg><figcaption>The Period is the time of one full wave. Frequency = 1 ÷ Period.</figcaption></figure></div>
+                </li>
+                <li>Press <b>Run</b>. You can change the signal while it runs.</li>
+                <li>Turn the potentiometers on the function generator module to set the amplitude and the vertical offset.
+                    <div class="help_figures"><figure><svg viewBox="0 0 300 140" aria-hidden="true"><path class="fig_line" d="M10 125 H290"/><path class="fig_line fig_dash" d="M10 70 H290"/><path class="fig_wave" d="M20 70 L24 59 L28 48.8 L32 40.3 L36 34 L40 30.6 L44 30.2 L48 32.9 L52 38.5 L56 46.5 L60 56.3 L64 67.2 L68 78.3 L72 88.8 L76 97.8 L80 104.6 L84 108.8 L88 110 L92 108 L96 103.2 L100 95.7 L104 86.3 L108 75.6 L112 64.4 L116 53.7 L120 44.3 L124 36.8 L128 32 L132 30 L136 31.2 L140 35.4 L144 42.2 L148 51.2 L152 61.7 L156 72.8 L160 83.7 L164 93.5 L168 101.5 L172 107.1 L176 109.8 L180 109.4 L184 106 L188 99.7 L192 91.2 L196 81 L200 70"/><path class="fig_line fig_dash" d="M132 30 H226"/><path class="fig_line" d="M220 31 L220 69 M216 35 L220 31 L224 35 M216 65 L220 69 L224 65"/><path class="fig_line" d="M220 71 L220 124 M216 75 L220 71 L224 75 M216 120 L220 124 L224 120"/><text x="228" y="55" text-anchor="start">Amplitude</text><text x="228" y="102" text-anchor="start">Offset</text><text x="12" y="120" text-anchor="start">0 V</text></svg><figcaption>Both are set with the potentiometers on the module, not on this page.</figcaption></figure><figure><svg viewBox="0 0 300 140" aria-hidden="true"><text x="57" y="20" text-anchor="middle">Generator</text><text x="243" y="20" text-anchor="middle">Oscilloscope</text><rect class="fig_line" x="10" y="30" width="94" height="100" rx="6"/><rect class="fig_line" x="196" y="30" width="94" height="100" rx="6"/><path class="fig_wave" d="M104 60 H196"/><path class="fig_line" d="M104 105 H196"/><circle class="fig_pin" cx="104" cy="60" r="4"/><circle class="fig_pin" cx="196" cy="60" r="4"/><circle class="fig_pin" cx="104" cy="105" r="4"/><circle class="fig_pin" cx="196" cy="105" r="4"/><text x="94" y="64" text-anchor="end">Output</text><text x="94" y="109" text-anchor="end">GND</text><text x="206" y="64" text-anchor="start">CH1</text><text x="206" y="109" text-anchor="start">GND</text><text x="150" y="52" text-anchor="middle">signal</text><text x="150" y="97" text-anchor="middle">ground</text></svg><figcaption>To see the signal, connect the output to the oscilloscope and join the grounds.</figcaption></figure></div>
+                </li>
+            </ol>
+
+            <h3>Good to know</h3>
+            <ul>
+                <li><b>Actual</b> is the frequency the module is really set to. It moves in steps of about 0.09 Hz, so it can differ slightly from the one you typed.</li>
+                <li><b>DC Wave</b> gives a constant voltage, set with the offset potentiometer.</li>
+                <li><b>Stop</b> ends the signal, but a constant offset voltage can remain at the output.</li>
+                <li><b>Workspace</b> saves and opens the signal type and frequency. It never starts or stops the output.</li>
+                <li>In a number field, type a value with its unit (for example <kbd>1.5 kHz</kbd>) and press <kbd>Enter</kbd>. Or click the field, then scroll or press <kbd>↑</kbd> <kbd>↓</kbd>.</li>
+                <li><kbd>Ctrl</kbd> <kbd>+</kbd> and <kbd>Ctrl</kbd> <kbd>−</kbd> change the size of the controls; <kbd>Ctrl</kbd> <kbd>0</kbd> resets it.</li>
+            </ul>
+
+            <h3>If something is wrong</h3>
+            <ul>
+                <li><b>Disconnected</b>: check that the Pi is on, on the same network, and that its LABSoft server is running.</li>
+                <li><b>No signal</b>: check that the button shows Stop (the output is on), and turn up the amplitude potentiometer.</li>
+                <li><b>The output is off after the Pi restarts</b>: this is on purpose. Press Run again.</li>
+            </ul>
+
+            <h3>For more questions</h3>
+            <ul>
+                <li>GitHub: <a href="https://github.com/KatsuTeishoku" target="_blank" rel="noopener">github.com/KatsuTeishoku</a></li>
+                <li>Email: <a href="mailto:jhayceeworkfiles@gmail.com">jhayceeworkfiles@gmail.com</a></li>
+            </ul>
+
+            <h3>About</h3>
+            <p>LABSoft v2, the browser software of Lab in A Box (LAB).</p>
+        </div>
+    </dialog>
+    <script src="../Shared/labsoft-help.js?v=1"></script>
 
     <!-- Workspace menu messages (labsoft-workspace-menu.js) -->
     <div id="Workspace_Message" class="workspace_message" hidden>

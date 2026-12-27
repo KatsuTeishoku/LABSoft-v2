@@ -256,3 +256,260 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     font: inherit;
     cursor: pointer;
 }
+
+/* Help window (labsoft-help.js) */
+.help_window {
+    box-sizing: border-box;
+    width: min(44rem, calc(100vw - 24px));
+    max-height: min(46rem, calc(100vh - 24px));
+    padding: 0;
+    overflow: auto;
+    border: 1px solid var(--ui-border);
+    border-radius: 8px;
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    font-size: 1rem;
+    line-height: 1.5;
+}
+
+.help_window::backdrop {
+    background-color: rgba(0, 0, 0, 0.5);
+}
+
+.help_header {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5em 0.9em;
+    background-color: var(--ui-bg-muted);
+}
+
+.help_header h2 {
+    margin: 0;
+    font-size: 1.15em;
+    font-weight: 500;
+    color: var(--ui-text-strong);
+}
+
+.help_header button {
+    padding: 0 0.45em;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: var(--ui-text-strong);
+    font: inherit;
+    font-size: 1.3em;
+    line-height: 1.2;
+    cursor: pointer;
+}
+
+.help_header button:hover {
+    border-color: var(--ui-btn-border);
+}
+
+.help_header button:focus-visible {
+    outline: 2px solid var(--ui-focus);
+    outline-offset: 1px;
+}
+
+.help_text {
+    padding: 0.2em 1.2em 1em;
+}
+
+.help_text h3 {
+    margin: 1.1em 0 0.3em;
+    font-size: 1.05em;
+    font-weight: 700;
+    color: var(--ui-text-strong);
+}
+
+.help_text p,
+.help_text ol,
+.help_text ul {
+    margin: 0.3em 0;
+}
+
+.help_text ol,
+.help_text ul {
+    padding-left: 1.5em;
+}
+
+.help_text li {
+    margin: 0.25em 0;
+}
+
+.help_text b {
+    font-weight: 700;
+    color: var(--ui-text-strong);
+}
+
+.help_text table {
+    margin: 0.4em 0;
+    border-collapse: collapse;
+}
+
+.help_text th,
+.help_text td {
+    padding: 0.15em 1em;
+    border: 1px solid var(--ui-border);
+    text-align: left;
+}
+
+.help_text kbd {
+    padding: 0.05em 0.4em;
+    border: 1px solid var(--ui-btn-border);
+    border-radius: 4px;
+    background-color: var(--ui-bg-chip);
+    font-family: monospace;
+    font-size: 0.9em;
+}
+
+/* Drawings in the Help window. The plots are black in both themes, like the real one. */
+.help_figures {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6em 1.2em;
+    margin: 0.6em 0;
+}
+
+.help_figures table {
+    align-self: flex-start;
+}
+
+.help_figures figure {
+    flex: 0 1 300px;
+    min-width: 0;
+    margin: 0;
+}
+
+.help_figures svg {
+    display: block;
+    width: 100%;
+    font-size: 13px;
+}
+
+.help_figures figcaption {
+    text-align: center;
+    margin-top: 0.3em;
+    font-size: 0.9em;
+    line-height: 1.35;
+    color: var(--ui-text-muted);
+}
+
+.help_figures text {
+    fill: var(--ui-text-strong);
+}
+
+.help_figures path,
+.help_figures rect {
+    fill: none;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+}
+
+.help_figures .fig_line {
+    stroke: var(--ui-text-muted);
+}
+
+.help_figures .fig_dash {
+    stroke-dasharray: 4 4;
+}
+
+.help_figures .fig_wave {
+    stroke: var(--ui-ch1);
+    stroke-width: 2.2;
+}
+
+.help_figures .fig_wave2 {
+    stroke: var(--ui-ch2);
+}
+
+.help_figures .fig_plot ~ .fig_wave {
+    stroke: #ffff00;
+}
+
+.help_figures .fig_ghost {
+    opacity: 0.35;
+}
+
+.help_figures .fig_pin {
+    fill: var(--ui-text-strong);
+}
+
+.help_figures .fig_plot {
+    fill: #000;
+    stroke: #55555f;
+}
+
+.help_figures .fig_grid {
+    stroke: #3c3c44;
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+}
+
+.help_figures .fig_limit {
+    stroke: #ff6b6b;
+    stroke-dasharray: 5 4;
+}
+
+.help_figures .fig_cell {
+    fill: rgba(255, 255, 255, 0.25);
+    stroke: #fff;
+}
+
+.help_figures .fig_white {
+    stroke: #fff;
+}
+
+.help_figures .fig_trig {
+    stroke: #ff9b21;
+    stroke-dasharray: 5 4;
+}
+
+.help_figures .fig_tri,
+.help_figures .fig_dot {
+    fill: #ff9b21;
+}
+
+.help_figures .fig_dot {
+    stroke: #fff;
+    stroke-width: 1.5;
+}
+
+.help_figures .fig_cursor {
+    stroke: #ffcc7a;
+    stroke-dasharray: 5 4;
+}
+
+.help_figures .fig_box {
+    fill: #000;
+    stroke: #a5681e;
+    stroke-width: 1;
+}
+
+/* white letters with a black edge, readable over the lines of the plot */
+.help_figures text.fig_on,
+.help_figures text.fig_ch1 {
+    fill: #fff;
+    stroke: #000;
+    stroke-width: 4;
+    stroke-linejoin: round;
+    paint-order: stroke;
+}
+
+.help_figures text.fig_ch1 {
+    fill: #ffff00;
+}
+
+.help_text a {
+    color: var(--ui-text-strong);
+}
+
+.help_text a:focus-visible {
+    outline: 2px solid var(--ui-focus);
+    outline-offset: 2px;
+}
