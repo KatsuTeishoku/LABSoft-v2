@@ -1658,6 +1658,14 @@ const FRONTEND_STEPS = {
   "x0.125": { mux: 3, gain: 0.125 }
 };
 const FRONTEND_DEFAULT_LABEL = "x0.5";
+// Gain correction of our board: measured gain / nominal gain (AD2 as the reference, 10 Hz to 1 kHz, 27 Dec 2026,
+// board supply 5.07 V). The ratios between channels and steps repeat within 0.06 dB; the level common to both
+// channels drifts by up to 0.3 dB between sessions, which a fixed value cannot remove. Another board needs its own
+// values: change them here, or per browser with LABSOFT_frontEnd.setGainCorrection.
+const FRONTEND_BOARD_GAIN = {
+  ch1: { "x2": 1.014, "x0.5": 1.013, "x0.25": 1.036, "x0.125": 1.039 },
+  ch2: { "x2": 1.043, "x0.5": 1.039, "x0.25": 1.061, "x0.125": 1.045 }
+};
 const FRONTEND_CAL_STORAGE_KEY = "labsoft.frontend.calibration.v1";
 // Status word from the server (bits 0-1 mux, bit 2 AC for CH1; bits 4-6 for CH2; bit 31 valid).
 const FRONTEND_STATUS_VALID = 0x80000000;
@@ -1672,14 +1680,14 @@ const FRONTEND_NO_SEQ_SETTLE_MS = 200;
 const FRONTEND_MAX_HOLD_MS = 2000;
 
 function makeDefaultFrontEndCal() {
-  const perChannel = () => {
+  const perChannel = (ch) => {
     const table = {};
     Object.keys(FRONTEND_STEPS).forEach((label) => {
-      table[label] = { offsetVolts: 0, gain: 1 };
+      table[label] = { offsetVolts: 0, gain: FRONTEND_BOARD_GAIN[ch][label], userGain: false };
     });
     return table;
   };
-  return { bypass: false, inputReferred: false, ch1: perChannel(), ch2: perChannel() };
+  return { bypass: false, inputReferred: false, ch1: perChannel("ch1"), ch2: perChannel("ch2") };
 }
 
 function loadFrontEndCal() {
@@ -1693,7 +1701,12 @@ function loadFrontEndCal() {
         Object.keys(FRONTEND_STEPS).forEach((label) => {
           const entry = stored[ch] && stored[ch][label];
           if (entry && Number.isFinite(entry.offsetVolts) && Number.isFinite(entry.gain) && entry.gain > 0) {
-            cal[ch][label] = { offsetVolts: entry.offsetVolts, gain: entry.gain };
+            cal[ch][label].offsetVolts = entry.offsetVolts;
+            // Only a gain the user set replaces the board's value: older pages also stored an unmeasured 1.
+            if (entry.userGain || (entry.userGain === undefined && entry.gain !== 1)) {
+              cal[ch][label].gain = entry.gain;
+              cal[ch][label].userGain = true;
+            }
           }
         });
       });
@@ -1740,9 +1753,10 @@ function recomputeFrontEndConversion() {
     state.offsetVolts = cal.offsetVolts;
     // Default (like LABSoft v1): the plot shows the voltage at the ADC, so the Scaling step visibly
     // changes the trace size. inputReferred divides the step's gain out again (plot = input volts).
+    // Both are divided by the gain correction, so a 1 V sine at x0.5 reads 0.5 V on either channel.
     state.voltsScale = frontEndCal.inputReferred
       ? 1 / (FRONTEND_STEPS[state.appliedLabel].gain * cal.gain)
-      : 1;
+      : 1 / cal.gain;
   });
 }
 recomputeFrontEndConversion();
@@ -3463,13 +3477,15 @@ window.LABSOFT_frontEnd = {
     afterFrontEndCalChange();
     return frontEndCal[chKey][frontEndState[chKey].appliedLabel].offsetVolts;
   },
-  // Gain correction for the channel's current step; measure a known input voltage first.
+  // Gain correction for the channel's current step; measure a known input voltage first. 1 = no correction.
   setGainCorrection(channel, gain) {
     const chKey = frontEndChannelKey(channel);
     if (!(Number.isFinite(gain) && gain > 0)) {
       return false;
     }
-    frontEndCal[chKey][frontEndState[chKey].appliedLabel].gain = gain;
+    const entry = frontEndCal[chKey][frontEndState[chKey].appliedLabel];
+    entry.gain = gain;
+    entry.userGain = true;
     afterFrontEndCalChange();
     return true;
   },
@@ -3483,6 +3499,7 @@ window.LABSOFT_frontEnd = {
     frontEndCal.inputReferred = !!on;
     afterFrontEndCalChange();
   },
+  // Back to the board's measured gains and zero offsets of 0.
   resetCalibration() {
     const fresh = makeDefaultFrontEndCal();
     frontEndCal.bypass = fresh.bypass;

@@ -103,22 +103,34 @@ sends the state again if they differ (for example after a server restart).
 ## Client (`Oscilloscope.html` / `Oscilloscope.js`)
 
 - **AC Coupling** button per channel (highlighted = AC) and the **Scaling** select send the `FRONTEND` frame.
-- By default the plot shows the voltage at the ADC, like LABSoft v1: `ADC volts - mid-scale - zero offset`. The
+- By default the plot shows the voltage at the ADC, like LABSoft v1:
+  `(ADC volts - mid-scale - zero offset) / gain correction`. The
   Scaling step is therefore visible in the trace size (a 1 V sine reads 2 V peak at x2, 0.5 V at x0.5,
   0.25 V at x0.25 and 0.125 V at x0.125). v1 never divides the step's gain out either.
 - `LABSOFT_frontEnd.setInputReferred(true)` switches to input volts instead:
   `(ADC volts - mid-scale - zero offset) / (nominal gain * gain correction)`. The trace then keeps its size
   when the Scaling step changes; the plot is held until the first frame captured at the new gain arrives.
   Range (V/div) and Vertical Offset only affect the display in both modes.
-- Calibration is stored in the browser (`localStorage`) per channel and per step, with v1's defaults (offset 0,
-  gain correction 1). From the browser console, with the input at 0 V or a known voltage:
+- **Gain correction** (measured gain / nominal gain), built into the page (`FRONTEND_BOARD_GAIN` in `Oscilloscope.js`)
+  and applied in both modes. Measured on our board against the AD2 on 27 Dec 2026; **another board needs its own values**:
+
+| | x2 | x0.5 | x0.25 | x0.125 |
+|---|---|---|---|---|
+| CH1 | 1.014 | 1.013 | 1.036 | 1.039 |
+| CH2 | 1.043 | 1.039 | 1.061 | 1.045 |
+
+- The correction makes the channels and steps agree. The level common to both channels still drifts by up to 0.3 dB
+  between sessions. Only what the page shows is corrected (trace, cursor, trigger level); recordings made from
+  the raw stream and the server's CSV files are not.
+- Your own calibration is stored in the browser (`localStorage`) per channel and per step (offset 0 by default) and
+  replaces the built-in value. From the browser console, with the input at 0 V or a known voltage:
 
 ```js
 LABSOFT_frontEnd.calibrateZero(1)            // zero offset of CH1 at the selected step
 LABSOFT_frontEnd.setGainCorrection(1, 1.02)  // gain correction of CH1 at the selected step
 LABSOFT_frontEnd.setBypass(true)             // ADC fed directly: no gain or offset correction
 LABSOFT_frontEnd.setInputReferred(true)      // plot input volts (gain divided out); false = ADC volts (default)
-LABSOFT_frontEnd.resetCalibration()
+LABSOFT_frontEnd.resetCalibration()          // back to the built-in gains, zero offsets 0
 ```
 
 ## Limits
