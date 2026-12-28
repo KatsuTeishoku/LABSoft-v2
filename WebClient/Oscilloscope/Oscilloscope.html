@@ -13,8 +13,8 @@
     <link rel="icon" type="image/svg+xml" href="../Shared/labsoft-icon.svg?v=1" />
     <!-- media="print" until loaded: a slow or missing internet connection must not hold back the page -->
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="../Shared/ui-theme.css?v=16" type="text/css" />
-    <link rel="stylesheet" href="Oscilloscope.css?v=53" type="text/css" />
+    <link rel="stylesheet" href="../Shared/ui-theme.css?v=17" type="text/css" />
+    <link rel="stylesheet" href="Oscilloscope.css?v=56" type="text/css" />
     <script>
       window.LABSOFT_VIEWPORT_SCALE_CONFIG = {
         id: "scope",
@@ -152,7 +152,7 @@
             <button type="button" id="Ch1_Enable" class="channel_enable_btn active" aria-pressed="true">Ch. 1 Enable</button>
             <br>
             <button type="button" id="Ch1_Coupling" class="channel_enable_btn" aria-pressed="false"
-                title="Highlighted = AC coupled (relay released, signal through the series capacitor). Not highlighted = DC coupled.">AC Coupling</button>
+                title="Light on = AC coupled (relay released, signal through the series capacitor). Light off = DC coupled.">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_1" id="Scaling_Input_1"
                 title="Total gain from the input to the ADC (DG409 hardware step).">
@@ -185,7 +185,7 @@
             <button type="button" id="Ch2_Enable" class="channel_enable_btn active" aria-pressed="true">Ch. 2 Enable</button>
             <br>
             <button type="button" id="Ch2_Coupling" class="channel_enable_btn" aria-pressed="false"
-                title="Highlighted = AC coupled (relay released, signal through the series capacitor). Not highlighted = DC coupled.">AC Coupling</button>
+                title="Light on = AC coupled (relay released, signal through the series capacitor). Light off = DC coupled.">AC Coupling</button>
             <p>Scaling</p>
             <select name="Scaling_Input_2" id="Scaling_Input_2"
                 title="Total gain from the input to the ADC (DG409 hardware step).">

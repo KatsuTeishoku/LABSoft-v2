@@ -402,20 +402,55 @@ body {
     margin-bottom: calc(2px * var(--scope-scale));
 }
 
+/* Enable and AC Coupling look like in LABSoft v1: a raised grey button in both states, with a small
+   light at its left that is green when the button is on */
 .channel_enable_btn {
+    --btn-face: linear-gradient(180deg, #fdfdfd 0%, #f5f5f5 20%, #f0f0f0 75%, #dcdcdc 100%);
+    --btn-face-hover: linear-gradient(180deg, #ffffff 0%, #fafafa 20%, #f6f6f6 75%, #e6e6e6 100%);
+    --btn-face-pressed: #e0e0e0;
+    --light-off: transparent;
+    --light-edge: #555 #fff #fff #555;
+    position: relative;
+    padding-left: calc(16px * var(--scope-scale));
+    border: 1px solid var(--ui-btn-border);
+    border-radius: 3px;
+    background: var(--btn-face);
+    color: var(--ui-btn-text);
     cursor: pointer;
 }
 
-.channel_enable_btn.active {
-    background-color: #0078d4;
-    color: #fff;
-    border: 1px solid #005a9e;
+:root[data-theme="dark"] .channel_enable_btn {
+    --btn-face: linear-gradient(180deg, #4a4a54 0%, #3e3e46 20%, #393941 75%, #2c2c33 100%);
+    --btn-face-hover: linear-gradient(180deg, #565661 0%, #494952 20%, #43434c 75%, #36363e 100%);
+    --btn-face-pressed: #2c2c33;
+    --light-off: #1e1e24;
+    --light-edge: #0c0c0f #6a6a75 #6a6a75 #0c0c0f;
 }
 
-.channel_enable_btn:not(.active) {
-    background-color: var(--ui-enable-off-bg);
-    color: var(--ui-enable-off-text);
-    border: 1px solid var(--ui-enable-off-border);
+.channel_enable_btn:hover {
+    background: var(--btn-face-hover);
+}
+
+.channel_enable_btn:active {
+    background: var(--btn-face-pressed);
+}
+
+.channel_enable_btn::before {
+    content: "";
+    position: absolute;
+    left: calc(6px * var(--scope-scale));
+    top: 50%;
+    box-sizing: border-box;
+    width: calc(8px * var(--scope-scale));
+    height: calc(14px * var(--scope-scale));
+    transform: translateY(-50%);
+    border: 1px solid;
+    border-color: var(--light-edge);
+    background-color: var(--light-off);
+}
+
+.channel_enable_btn.active::before {
+    background-color: #00ff00;
 }
 
 .trigger_status {
@@ -482,12 +517,6 @@ body {
     color: var(--ui-btn-text);
     background-color: var(--ui-btn-bg);
     border: 1px solid var(--ui-btn-border);
-}
-
-/* Light Mode: a channel that is on is green, like the active tab in LABSoft v1 */
-:root:not([data-theme="dark"]) .channel_enable_btn.active {
-    background-color: #009100;
-    border-color: #006e00;
 }
 
 /* Light Mode: lists look like the text fields next to them */
@@ -582,12 +611,6 @@ body {
 :root[data-theme="dark"] .Trigger_Buttons select {
     color: #e8e8ee;
     background-color: #35353c;
-    border-color: #55555e;
-}
-
-:root[data-theme="dark"] .channel_enable_btn:not(.active) {
-    background-color: #3a3a42;
-    color: #9a9aa4;
     border-color: #55555e;
 }
 
@@ -1183,7 +1206,7 @@ body {
     .channel_2_buttons .channel_enable_btn {
         font-size: calc(1.35rem * var(--scope-scale));
         white-space: normal;
-        padding-left: calc(2px * var(--scope-scale));
+        padding-left: calc(17px * var(--scope-scale));   /* room for the light */
         padding-right: calc(2px * var(--scope-scale));
     }
 

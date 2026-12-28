@@ -22,9 +22,6 @@
     --ui-btn-bg: #f5f5f5;
     --ui-btn-text: #000000;
     --ui-btn-border: #7a7a7a;
-    --ui-enable-off-bg: #f5f5f5;
-    --ui-enable-off-text: #333333;
-    --ui-enable-off-border: #7a7a7a;
     --ui-menu-link: #000000;
     --ui-theme-btn-bg: #f5f5f5;
     --ui-theme-btn-hover: #e0e0e0;
@@ -68,9 +65,6 @@ html[data-theme="dark"],
     --ui-btn-bg: #35353c;
     --ui-btn-text: #e8e8ee;
     --ui-btn-border: #55555e;
-    --ui-enable-off-bg: #3a3a42;
-    --ui-enable-off-text: #9a9aa4;
-    --ui-enable-off-border: #55555e;
     --ui-menu-link: #f0f0f4;
     --ui-theme-btn-bg: #2e2e34;
     --ui-theme-btn-hover: #3a3a42;
