@@ -6,7 +6,7 @@ body {
 
 body {
     margin: 0;
-    background-color: var(--ui-bg);
+    background-color: var(--ui-page-bg);
     color: var(--ui-text);
     font-family: 'Roboto', sans-serif;
 }
@@ -17,7 +17,7 @@ body {
     grid-template-rows: auto auto minmax(0, 1fr) auto;
     height: 100vh;
     overflow: hidden;
-    background-color: var(--ui-bg);
+    background-color: var(--ui-page-bg);
     color: var(--ui-text);
     /* The menu bar has the same sizes as on the Oscilloscope page (Oscilloscope.css, wide layout) */
     --fg-scale: var(--fg-ui-scale, 1);
@@ -262,7 +262,7 @@ body {
     font-weight: 600;
     text-align: center;
     color: var(--ui-btn-text);
-    background-color: var(--ui-btn-bg);
+    background-color: var(--ui-wave-bg);
     border: 2px solid var(--ui-btn-border);
     border-radius: var(--fg-control-radius);
     cursor: pointer;
@@ -279,12 +279,12 @@ body {
     display: block;
     width: calc(44px * var(--fg-scale) * var(--fg-wave-scale));
     height: calc(22px * var(--fg-scale) * var(--fg-wave-scale));
-    color: var(--ui-ch1);
+    color: var(--ui-wave-symbol);
     flex-shrink: 0;
 }
 
 .fg_wave_btn.selected .fg_wave_symbol {
-    color: var(--ui-ch1);
+    color: var(--ui-wave-selected);
 }
 
 .fg_wave_label {
@@ -299,14 +299,14 @@ body {
 }
 
 .fg_wave_btn.selected {
-    border-color: var(--ui-ch1);
-    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 35%, transparent);
-    background-color: var(--ui-bg-muted);
+    border-color: var(--ui-wave-selected);
+    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-wave-selected) 35%, transparent);
+    background-color: var(--ui-wave-selected-bg);
 }
 
 .fg_wave_btn.running.selected {
-    border-color: var(--ui-ch1);
-    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-ch1) 45%, transparent);
+    border-color: var(--ui-wave-selected);
+    box-shadow: 0 0 0 calc(3px * var(--fg-scale)) color-mix(in srgb, var(--ui-wave-selected) 45%, transparent);
 }
 
 .fg_col_frequency .fg_field_label,

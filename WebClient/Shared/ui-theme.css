@@ -1,37 +1,48 @@
 /* Shared Light / Dark Mode tokens for LABSoft UI chrome.
    Only .scope_frame (the black oscilloscope display) is excluded. */
+/* The Light Mode colours are LABSoft v1's: its greys (#e0e0e0, #f5f5f5) and the green of its active tab (#009100) */
 :root {
-    --ui-ch1: #c9a227;
+    --ui-ch1: #f5b000;
     --ui-ch2: #00a8a2;
+    --ui-page-bg: #e0e0e0;
     --ui-bg: #ffffff;
-    --ui-bg-subtle: #f9f9f9;
-    --ui-bg-muted: #eae8eb;
-    --ui-bg-chip: #dddbde;
-    --ui-bg-status: #f0f0f0;
-    --ui-text: #333333;
-    --ui-text-strong: #111111;
-    --ui-text-muted: #444444;
-    --ui-border: #dddddd;
+    --ui-bg-subtle: #f5f5f5;
+    --ui-bg-muted: #e0e0e0;
+    --ui-bg-chip: #e0e0e0;
+    --ui-bg-status: #e8e8e8;
+    --ui-text: #1a1a1a;
+    --ui-text-strong: #000000;
+    --ui-text-muted: #404040;
+    --ui-border: #bdbdbd;
     --ui-field-bg: #ffffff;
-    --ui-field-border: #cfcfcf;
-    --ui-field-hover: #9ad6e6;
-    --ui-focus: #00bcd4;
-    --ui-focus-ring: rgba(0, 188, 212, 0.25);
-    --ui-btn-bg: #e8e8e8;
-    --ui-btn-text: #222222;
-    --ui-btn-border: #bbbbbb;
-    --ui-enable-off-bg: #e6e6e6;
-    --ui-enable-off-text: #666666;
-    --ui-enable-off-border: #bbbbbb;
+    --ui-field-border: #8a8a8a;
+    --ui-field-hover: #5fae5f;
+    --ui-focus: #008000;
+    --ui-focus-ring: rgba(0, 145, 0, 0.2);
+    --ui-btn-bg: #f5f5f5;
+    --ui-btn-text: #000000;
+    --ui-btn-border: #7a7a7a;
+    --ui-enable-off-bg: #f5f5f5;
+    --ui-enable-off-text: #333333;
+    --ui-enable-off-border: #7a7a7a;
     --ui-menu-link: #000000;
-    --ui-theme-btn-bg: #f0f0f0;
+    --ui-theme-btn-bg: #f5f5f5;
     --ui-theme-btn-hover: #e0e0e0;
-    --ui-shadow: rgba(0, 0, 0, 0.05);
-    --ui-home-box-bg: #393433;
-    --ui-home-box-text: #ffffff;
-    --ui-home-box-hover: #5a5a5a;
-    --ui-home-disabled-bg: #cccccc;
-    --ui-home-disabled-text: #666666;
+    --ui-shadow: rgba(0, 0, 0, 0.07);
+    --ui-popup-shadow: rgba(0, 0, 0, 0.2);
+    --ui-on-focus: #ffffff;
+    --ui-wave-symbol: #f5b000;
+    --ui-wave-bg: #ffffff;
+    --ui-wave-selected: #f5b000;
+    --ui-wave-selected-bg: #fff4bf;
+    --ui-home-box-bg: #ffffff;
+    --ui-home-box-text: #1a1a1a;
+    --ui-home-box-hover: #e6f4e6;
+    --ui-home-box-border: #009100;
+    --ui-home-box-shadow: rgba(0, 0, 0, 0.12);
+    --ui-home-disabled-bg: #d3d3d3;
+    --ui-home-disabled-text: #6b6b6b;
+    --ui-home-disabled-opacity: 1;
 }
 
 html[data-theme="dark"],
@@ -39,6 +50,7 @@ html[data-theme="dark"],
     color-scheme: dark;
     --ui-ch1: #ffd700;
     --ui-ch2: #00cec8;
+    --ui-page-bg: #1a1a1e;
     --ui-bg: #1a1a1e;
     --ui-bg-subtle: #242428;
     --ui-bg-muted: #2a2a30;
@@ -63,11 +75,20 @@ html[data-theme="dark"],
     --ui-theme-btn-bg: #2e2e34;
     --ui-theme-btn-hover: #3a3a42;
     --ui-shadow: rgba(0, 0, 0, 0.35);
+    --ui-popup-shadow: rgba(0, 0, 0, 0.35);
+    --ui-on-focus: #002b30;
+    --ui-wave-symbol: #ffd700;
+    --ui-wave-bg: #35353c;
+    --ui-wave-selected: #ffd700;
+    --ui-wave-selected-bg: #2a2a30;
     --ui-home-box-bg: #4a4a54;
     --ui-home-box-text: #f0f0f4;
     --ui-home-box-hover: #5e5e6a;
+    --ui-home-box-border: transparent;
+    --ui-home-box-shadow: transparent;
     --ui-home-disabled-bg: #3a3a42;
     --ui-home-disabled-text: #888894;
+    --ui-home-disabled-opacity: 0.7;
 }
 
 .theme_toggle {
@@ -146,6 +167,11 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     flex-shrink: 0;
 }
 
+/* Light Mode: grey menu bar, as in LABSoft v1 */
+:root:not([data-theme="dark"]) .menu1 {
+    background-color: var(--ui-bg-subtle);
+}
+
 /* Short fade when the Light / Dark toggle is clicked. The page scripts add .theme_switching to
    <html> for about 300 ms on a click only, so page load and ordinary hovers are not affected. */
 :root.theme_switching,
@@ -186,7 +212,7 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     border: 1px solid var(--ui-border);
     border-radius: 6px;
     background-color: var(--ui-bg);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 28px var(--ui-popup-shadow);
 }
 
 .menu_list > button {
@@ -233,7 +259,7 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     border-radius: 6px;
     background-color: var(--ui-bg);
     color: var(--ui-text);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 28px var(--ui-popup-shadow);
     font-size: 1rem;
 }
 
@@ -268,7 +294,7 @@ html[data-theme="dark"] .theme_toggle .theme_icon_moon,
     border-radius: 8px;
     background-color: var(--ui-bg);
     color: var(--ui-text);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 28px var(--ui-popup-shadow);
     font-size: 1rem;
     line-height: 1.5;
 }

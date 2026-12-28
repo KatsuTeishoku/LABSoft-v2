@@ -6,7 +6,7 @@ body {
 
 body {
     margin: 0;
-    background-color: var(--ui-bg);
+    background-color: var(--ui-page-bg);
     color: var(--ui-text);
     font-family: 'Roboto', sans-serif;
 }
@@ -29,7 +29,7 @@ body {
     overflow: hidden;
     margin: 0;
     padding: 0;
-    background-color: var(--ui-bg);
+    background-color: var(--ui-page-bg);
     color: var(--ui-text);
 }
 
@@ -482,6 +482,19 @@ body {
     color: var(--ui-btn-text);
     background-color: var(--ui-btn-bg);
     border: 1px solid var(--ui-btn-border);
+}
+
+/* Light Mode: a channel that is on is green, like the active tab in LABSoft v1 */
+:root:not([data-theme="dark"]) .channel_enable_btn.active {
+    background-color: #009100;
+    border-color: #006e00;
+}
+
+/* Light Mode: lists look like the text fields next to them */
+:root:not([data-theme="dark"]) .parent select {
+    background-color: var(--ui-field-bg);
+    border-color: var(--ui-field-border);
+    border-radius: 4px;
 }
 
 .channel_1_buttons p,
@@ -1251,7 +1264,7 @@ body {
     border-radius: 8px;
     background-color: var(--ui-bg);
     color: var(--ui-text);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 28px var(--ui-popup-shadow);
     font-size: 1rem;
 }
 
@@ -1359,7 +1372,7 @@ body {
 .settings_window .settings_apply {
     border-color: var(--ui-focus);
     background-color: var(--ui-focus);
-    color: #002b30;
+    color: var(--ui-on-focus);
     font-weight: 500;
 }
 

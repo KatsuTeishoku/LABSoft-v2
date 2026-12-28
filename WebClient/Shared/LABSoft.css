@@ -8,7 +8,7 @@ body {
     margin: 0;
     font-family: 'Roboto', sans-serif;
     font-weight: bold;
-    background-color: var(--ui-bg);
+    background-color: var(--ui-page-bg);
     color: var(--ui-text);
 }
 
@@ -98,7 +98,8 @@ body {
     padding: calc(10 * var(--u));
     box-sizing: border-box;
     transition: background-color 0.3s ease, transform 0.2s;
-    border: none;
+    border: calc(1.5 * var(--u)) solid var(--ui-home-box-border);
+    box-shadow: 0 calc(2 * var(--u)) calc(8 * var(--u)) var(--ui-home-box-shadow);
     cursor: default;
 }
 
@@ -106,7 +107,7 @@ a.box {
     cursor: pointer;
 }
 
-/* Line drawings of the instruments, in the colour of the module's name: white, or grey for the modules that cannot be opened yet */
+/* Line drawings of the instruments, in the colour of the module's name (white in dark mode, dark in light mode), or grey for the modules that cannot be opened yet */
 .box_symbol {
     width: calc(168 * var(--u));
     height: calc(112 * var(--u));
@@ -152,7 +153,9 @@ a.box:not(.disabled):hover {
     color: var(--ui-home-disabled-text);
     pointer-events: none;
     cursor: not-allowed;
-    opacity: 0.7;
+    opacity: var(--ui-home-disabled-opacity);
+    border-color: transparent;
+    box-shadow: none;
 }
 
 /* Phones and narrow windows: two modules per row, and room for the theme button above the title */
