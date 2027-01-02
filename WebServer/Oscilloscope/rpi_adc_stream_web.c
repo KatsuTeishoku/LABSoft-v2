@@ -123,7 +123,7 @@
 #include "dg1_log.h"
 #include "fg_ws.h"
 
-#define VERSION "0.80"
+#define VERSION "0.81"
 
 #define SAMPLE_RATE     200000  // Default sample rate (samples/sec) - 200 kHz
 #define WS_DEFAULT_RATE 20000   /* until client SET, if -R not given on CLI */
@@ -309,7 +309,9 @@ static int hw_dma_copy_repair(uint32_t *dst, const uint32_t *src, int nsamp)
 #define SPI_TX_TI_NINC  (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP)
 /* LABSoft OSC_* TI flags (LAB_Constants.h) */
 #define HW_PWM_TI       (DMA_DEST_DREQ | (DMA_PWM_DREQ << 16) | DMA_WAIT_RESP | DMA_TI_INTEN)
-#define HW_SPI_TX_TI    (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC | DMA_TI_INTEN)
+/* Unlike v1, no interrupt here (v0.81): this block runs for every sample, and Linux answers each interrupt on channel C.
+ * That took 69 % of CPU 0 at 250 kHz (not shown in /proc/stat); nothing uses the interrupt. */
+#define HW_SPI_TX_TI    (DMA_DEST_DREQ | (DMA_SPI_TX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_SRCE_INC)
 #define HW_SPI_RX_TI    (DMA_SRCE_DREQ | (DMA_SPI_RX_DREQ << 16) | DMA_WAIT_RESP | DMA_CB_DEST_INC)
 #define HW_SPI_RX_STA_TI (HW_SPI_RX_TI | DMA_TI_INTEN)
 #define HW_SPI_CS_TA_DMA    ((1u << 7) | (1u << 11) | (1u << 8) | ADC_CE_NUM)
