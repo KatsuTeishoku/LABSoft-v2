@@ -32,23 +32,6 @@
   };
   const DEFAULT_SETUP = { waveType: state.waveType, frequency: state.frequency };
 
-  function formatNumber(value) {
-    if (!Number.isFinite(value)) {
-      return "0";
-    }
-    const abs = Math.abs(value);
-    if (abs >= 100) {
-      return value.toFixed(0);
-    }
-    if (abs >= 10) {
-      return value.toFixed(1).replace(/\.0$/, "");
-    }
-    if (abs >= 1) {
-      return value.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
-    }
-    return value.toFixed(3).replace(/\.?0+$/, "");
-  }
-
   function parseFrequency(value) {
     if (value === undefined || value === null || value === "") {
       return NaN;
@@ -74,17 +57,18 @@
     return numeric;
   }
 
+  // To 0.001 Hz, finer than the chip's step of about 0.09 Hz, so a typed frequency stays as typed.
   function formatFrequency(hz) {
     if (!Number.isFinite(hz) || hz <= 0) {
       return "0 Hz";
     }
     if (hz >= 1e6) {
-      return `${formatNumber(hz / 1e6)} MHz`;
+      return `${Number((hz / 1e6).toFixed(9))} MHz`;
     }
     if (hz >= 1e3) {
-      return `${formatNumber(hz / 1e3)} kHz`;
+      return `${Number((hz / 1e3).toFixed(6))} kHz`;
     }
-    return `${formatNumber(hz)} Hz`;
+    return `${Number(hz.toFixed(3))} Hz`;
   }
 
   // The frequency the Pi reports, to 0.001 Hz. Without a number (not known yet, or not connected): "--".
@@ -92,15 +76,7 @@
     if (!actualEl) {
       return;
     }
-    if (!(hz > 0)) {
-      actualEl.textContent = "--";
-    } else if (hz >= 1e6) {
-      actualEl.textContent = `${Number((hz / 1e6).toFixed(9))} MHz`;
-    } else if (hz >= 1e3) {
-      actualEl.textContent = `${Number((hz / 1e3).toFixed(6))} kHz`;
-    } else {
-      actualEl.textContent = `${Number(hz.toFixed(3))} Hz`;
-    }
+    actualEl.textContent = hz > 0 ? formatFrequency(hz) : "--";
   }
 
   function parsePeriod(value) {
@@ -132,20 +108,21 @@
     return num;
   }
 
+  // Shown with 6 digits; the value sent to the Pi is not rounded.
   function formatPeriod(seconds) {
     if (!Number.isFinite(seconds) || seconds <= 0) {
       return "0 s";
     }
     if (seconds >= 1) {
-      return `${formatNumber(seconds)} s`;
+      return `${Number(seconds.toPrecision(6))} s`;
     }
     if (seconds >= 1e-3) {
-      return `${formatNumber(seconds * 1e3)} ms`;
+      return `${Number((seconds * 1e3).toPrecision(6))} ms`;
     }
     if (seconds >= 1e-6) {
-      return `${formatNumber(seconds * 1e6)} us`;
+      return `${Number((seconds * 1e6).toPrecision(6))} us`;
     }
-    return `${formatNumber(seconds * 1e9)} ns`;
+    return `${Number((seconds * 1e9).toPrecision(6))} ns`;
   }
 
   function isFrequencyInRange(hz) {
@@ -210,7 +187,15 @@
       return num;
     }
 
+    // Writes the typed value back in the normal form and returns it, limited to the range but not rounded.
     function clampTyped() {
+      // Text that was not changed stands for the exact value in use, not for the rounded digits shown.
+      if (kind === "frequency" && input.value === formatFrequency(state.frequency)) {
+        return state.frequency;
+      }
+      if (kind === "period" && input.value === formatPeriod(state.period)) {
+        return state.period;
+      }
       const num = scopeFieldToNumber(kind, input.value);
       if (!Number.isFinite(num)) {
         return num;
@@ -225,12 +210,12 @@
           input.value = formatPeriod(clamped);
         }
       }
-      return scopeFieldToNumber(kind, input.value);
+      return clamped;
     }
 
     function commit() {
-      clampTyped();
-      const num = markValidity();
+      const num = clampTyped();
+      markValidity();
       if (!Number.isFinite(num)) {
         return;
       }
@@ -519,7 +504,7 @@
       }
       if (Number.isFinite(msg.frequency) && msg.frequency > 0) {
         state.frequency = msg.frequency;
-        state.period = 1 / msg.frequency;
+        state.period = msg.period > 0 ? msg.period : 1 / msg.frequency;
         if (freqInput) {
           freqInput.value = formatFrequency(state.frequency);
           freqInput.classList.remove("invalid");
